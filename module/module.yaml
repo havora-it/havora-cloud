@@ -1,0 +1,136 @@
+# Dateiablage und Office im Browser (Paket havora-cloud): OpenCloud
+# (Dateien, Freigaben, Spaces) und Collabora Online (Dokumente bearbeiten
+# per WOPI), rootless in den Containern havora-cloud-opencloud und
+# havora-cloud-collabora des Dienstnutzers hv-cloud, öffentlich unter
+# cloud.<domain> und office.<domain> über havora-proxy. Anmeldung nur per
+# SSO (OIDC über Authelia aus havora-identity, 2FA Pflicht), Konten und
+# Rollen aus dem AD über die Claims (Gruppen).
+name: cloud
+package: havora-cloud
+# Nicht in der Minimalausstattung (ADR 0024): havora module enable cloud
+tier: optional
+user: hv-cloud
+datasets:
+  # Home: Konfiguration von OpenCloud (config/, Secrets aus opencloud init),
+  # Proof-Key von Collabora, Umgebungen, Podman-Speicher (Images)
+  - name: cloud
+  # Dateien der Nutzer und Spaces (posix-Treiber: echte Dateien, Metadaten
+  # in xattrs), /data im Container
+  - name: cloud/data
+    properties: {recordsize: 1M}
+  # Zustand von OpenCloud ohne die Dateien: Nutzer und Gruppen (IDM,
+  # BoltDB), Ereignisse (NATS JetStream), Metadaten-Speicher, Suchindex;
+  # /var/lib/opencloud im Container
+  - name: cloud/state
+    properties: {recordsize: 16K}
+  # Vorschaubilder: Wegwerfdaten, ohne Update-Snapshots und Replikation
+  - name: cloud/cache
+    properties:
+      "com.sun:auto-snapshot": "false"
+      "bashclub:zsync": "false"
+# identity: Authelia als OIDC-Provider; proxy: cloud.<domain>,
+# office.<domain> und Weg zu sso.<domain>
+requires: [host, identity, proxy]
+# cloud.<domain> (OpenCloud), office.<domain> (Collabora); übersteuerbar mit
+# domain.hostnames
+hostnames: [cloud, office]
+oidc_clients:
+  # Öffentliche Clients (havora-core >= 0.12.0): Die Web-Oberfläche läuft im
+  # Browser, die Apps auf den Geräten, keiner kann ein Secret geheim halten.
+  # Client-IDs und Scopes melden die Apps per WebFinger (opencloud.env)
+  - id: opencloud-web
+    name: Dateiablage
+    public: true
+    redirect_uris:
+      - "https://{{ hostname('cloud') }}/"
+      - "https://{{ hostname('cloud') }}/oidc-callback.html"
+      - "https://{{ hostname('cloud') }}/oidc-silent-redirect.html"
+    scopes: [openid, profile, email, groups, offline_access]
+  - id: opencloud-desktop
+    name: Dateiablage (Desktop-App)
+    public: true
+    redirect_uris: ["http://127.0.0.1", "http://localhost"]
+    scopes: [openid, profile, email, groups, offline_access]
+  - id: opencloud-android
+    name: Dateiablage (Android-App)
+    public: true
+    redirect_uris: ["oc://android.opencloud.eu"]
+    scopes: [openid, profile, email, groups, offline_access]
+  - id: opencloud-ios
+    name: Dateiablage (iOS-App)
+    public: true
+    redirect_uris: ["oc://ios.opencloud.eu"]
+    scopes: [openid, profile, email, groups, offline_access]
+healthchecks: [havora-cloud-opencloud, havora-cloud-collabora]
+notices:
+  # Typ B (ADR 0024): Collabora CODE nur nach bewusster Wahl. Die WARN kommt
+  # von havora status („Havora Office“, bin/status), hier nur ein Hinweis
+  - when: "'edition' not in config.cloud.office"
+    path: cloud/office/edition
+    level: info
+    message: >-
+      keine Entscheidung, welches Office im Browser laufen soll: Collabora
+      bleibt aus, bis cloud.office.edition gesetzt ist. code = Collabora
+      Online Development Edition (kostenlos, laut Hersteller nicht für den
+      Produktivbetrieb empfohlen, ohne Herstellersupport), business =
+      Bezahlfassung mit Schlüssel des Kunden, off = kein Office. Bitte den
+      Kunden fragen und die Antwort eintragen
+  - when: "config.cloud.edition == 'enterprise' or config.cloud.office.get('edition') == 'business'"
+    path: cloud/edition
+    level: info
+    message: >-
+      Bezahlfassung gewählt: Das Image kommt mit den Zugangsdaten des Kunden
+      direkt vom Hersteller (cloud.enterprise.image bzw.
+      cloud.office.business.image), nicht aus registry.havora-it.de, und ist
+      nicht von Havora geprüft und signiert
+status_checks:
+  # Dateiablage, Office und WOPI (bin/status)
+  - run: bin/status
+files:
+  # Einstellungen von OpenCloud als Umgebung (OIDC, Rollen, Speicherorte,
+  # Collabora, SMTP); enthält das SMTP-Passwort, deshalb 0600
+  - template: opencloud.env.j2
+    dest: "{{ home }}/opencloud.env"
+    mode: "0600"
+    owner: hv-cloud
+    reload: [havora-cloud-opencloud.service]
+    restart: true
+  # Rollen aus dem Claim groups (nur per Datei einstellbar), eigene CSP
+  # (ohne Seiten Dritter); OpenCloud liest beides nur beim Start
+  - template: opencloud-proxy.yaml.j2
+    dest: "{{ home }}/config/proxy.yaml"
+    owner: hv-cloud
+    reload: [havora-cloud-opencloud.service]
+    restart: true
+  - template: csp.yaml.j2
+    dest: "{{ home }}/config/csp.yaml"
+    owner: hv-cloud
+    reload: [havora-cloud-opencloud.service]
+    restart: true
+  - template: collabora.env.j2
+    dest: "{{ home }}/collabora.env"
+    mode: "0600"
+    owner: hv-cloud
+    when: "config.cloud.office.get('edition') in ['code', 'business']"
+    reload: [havora-cloud-collabora.service]
+    restart: true
+  # Anmeldung an der Registry des Herstellers (nur Bezahlfassungen); podman
+  # liest sie beim Ziehen als hv-cloud
+  - template: auth.json.j2
+    dest: "{{ home }}/.config/containers/auth.json"
+    mode: "0600"
+    owner: hv-cloud
+    when: "'registry' in config.cloud.get('enterprise', {}) or 'registry' in config.cloud.office.get('business', {})"
+  # Adressen und Schalter für bin/status (ohne Secrets)
+  - template: status.env.j2
+    dest: "{{ home }}/status.env"
+    owner: hv-cloud
+  # Adressen bei havora-proxy (Schnittstelle: README von havora-proxy)
+  - template: proxy.caddy.j2
+    dest: /etc/havora/proxy.d/cloud.caddy
+    check: [/usr/sbin/havora-proxy, check]
+    reload: [havora-proxy-reload.service]
+quadlets:
+  - file: havora-cloud-collabora.container
+    when: "config.cloud.office.get('edition') in ['code', 'business']"
+  - file: havora-cloud-opencloud.container

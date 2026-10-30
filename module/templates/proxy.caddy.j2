@@ -1,0 +1,23 @@
+{%- set office = config.cloud.office.get('edition') in ['code', 'business'] -%}
+# Von havora verwaltet (Modul cloud) – nicht von Hand ändern.
+# Dateiablage (OpenCloud) öffentlich; Anmeldung über Authelia macht
+# OpenCloud selbst (OIDC), WOPI für Collabora unter /wopi.
+{{ hostname('cloud') }} {
+	import havora-public
+	reverse_proxy 127.0.0.1:9200
+}
+{%- if office %}
+
+# Office im Browser (Collabora Online) öffentlich, ohne Admin-Konsole,
+# Metriken und REST-Schnittstellen (Umwandeln, Auslesen): die braucht die
+# Dateiablage nicht, und Collabora sähe hinter dem Proxy jede Anfrage als
+# lokal an
+{{ hostname('office') }} {
+	import havora-public
+	@office_blocked path /cool/adminws* /cool/getMetrics* /cool/convert-to* /lool/convert-to* /cool/extract-* /cool/transform-* /cool/render-search-result*
+	error @office_blocked "nicht freigegeben" 403
+	@office_admin path_regexp ^/browser/[^/]+/admin/
+	error @office_admin "nicht freigegeben" 403
+	reverse_proxy 127.0.0.1:9980
+}
+{%- endif %}

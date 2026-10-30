@@ -1,0 +1,209 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "cloud_groups": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256,
+        "pattern": "^[^\\n\\r\"\\\\]+$"
+      }
+    },
+    "cloud_vendor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "image"
+      ],
+      "description": "Bezahlfassung: Image des Herstellers mit den Zugangsdaten des Kunden (Lizenznehmer, ADR 0024). Wird nicht über registry.havora-it.de gespiegelt und nicht von Havora signiert",
+      "properties": {
+        "image": {
+          "type": "string",
+          "pattern": "^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+:[A-Za-z0-9._-]+$",
+          "not": {
+            "pattern": ":latest$"
+          },
+          "description": "Vollständige Image-Referenz mit Tag auf der Linie (Minor-Version), nie latest, z. B. registry.example.com/opencloud/opencloud-enterprise:7.2"
+        },
+        "registry": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "username",
+            "password"
+          ],
+          "description": "Anmeldung an der Registry aus image (Host vor dem ersten /)",
+          "properties": {
+            "username": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[^\\n\\r]+$"
+            },
+            "password": {
+              "type": "string",
+              "pattern": "^secret:[a-z0-9_]+$",
+              "description": "Verweis auf secrets.yaml, z. B. secret:opencloud_registry"
+            }
+          }
+        }
+      }
+    }
+  },
+  "properties": {
+    "cloud": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Dateiablage havora-cloud: OpenCloud unter cloud.<domain.primary>, Office im Browser (Collabora Online) unter office.<domain.primary>; Adressen übersteuerbar mit domain.hostnames.cloud bzw. .office. Anmeldung nur per SSO über Authelia (2FA Pflicht), Konten entstehen bei der ersten Anmeldung eines AD-Nutzers, Rollen kommen aus seinen AD-Gruppen.",
+      "properties": {
+        "edition": {
+          "enum": [
+            "community",
+            "enterprise"
+          ],
+          "default": "community",
+          "description": "OpenCloud: community (frei, für den Produktivbetrieb freigegeben) oder enterprise (Abo des Kunden; Image und Zugang unter cloud.enterprise)"
+        },
+        "enterprise": {
+          "$ref": "#/$defs/cloud_vendor"
+        },
+        "admin_groups": {
+          "$ref": "#/$defs/cloud_groups",
+          "minItems": 1,
+          "default": [
+            "Domain Admins"
+          ],
+          "description": "AD-Gruppen mit der Rolle Admin in OpenCloud (Nutzer, Spaces, Einstellungen)"
+        },
+        "space_admin_groups": {
+          "$ref": "#/$defs/cloud_groups",
+          "default": [],
+          "description": "AD-Gruppen mit der Rolle Space-Admin (Projekt-Spaces anlegen und verwalten)"
+        },
+        "user_groups": {
+          "$ref": "#/$defs/cloud_groups",
+          "minItems": 1,
+          "default": [
+            "Domain Users"
+          ],
+          "description": "AD-Gruppen, deren Mitglieder die Dateiablage nutzen dürfen (Rolle User). Standard Domain Users: alle AD-Nutzer. Wer in keiner Gruppe aus admin_groups, space_admin_groups oder user_groups ist, wird bei der Anmeldung abgewiesen"
+        },
+        "language": {
+          "type": "string",
+          "pattern": "^[a-z]{2}$",
+          "default": "de",
+          "description": "Standardsprache der Oberfläche und der Benachrichtigungen (ISO 639-1)"
+        },
+        "log_level": {
+          "enum": [
+            "error",
+            "warn",
+            "info",
+            "debug"
+          ],
+          "default": "warn"
+        },
+        "smtp": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "host",
+            "sender"
+          ],
+          "description": "SMTP-Relay für Benachrichtigungen (Freigaben, Space-Mitgliedschaften). Fehlt es, nimmt havora-cloud das Relay aus identity.authelia.smtp (Absender dann \"Dateiablage <Adresse von dort>\"); fehlen beide, verschickt die Dateiablage keine Mails.",
+          "properties": {
+            "host": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9.:-]+$"
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535,
+              "description": "Standard: 587 (starttls), 465 (tls), 25 (none)"
+            },
+            "encryption": {
+              "enum": [
+                "starttls",
+                "tls",
+                "none"
+              ],
+              "default": "starttls"
+            },
+            "username": {
+              "type": "string",
+              "minLength": 1
+            },
+            "password": {
+              "type": "string",
+              "pattern": "^secret:[a-z0-9_]+$"
+            },
+            "sender": {
+              "type": "string",
+              "minLength": 3,
+              "description": "Absender, z. B. \"Dateiablage <cloud@example.org>\""
+            }
+          }
+        },
+        "office": {
+          "type": "object",
+          "additionalProperties": false,
+          "default": {},
+          "description": "Office im Browser (Collabora Online, WOPI nur für die Dateiablage). Ohne edition bleibt es aus (Entscheidung des Kunden fehlt, havora status warnt)",
+          "properties": {
+            "edition": {
+              "enum": [
+                "code",
+                "business",
+                "off"
+              ],
+              "description": "code: Collabora Online Development Edition (kostenlos; laut Hersteller nicht für den Produktivbetrieb empfohlen, ohne Herstellersupport; die Wahl ist die Bestätigung des Kunden, ADR 0024 Typ B), business: Bezahlfassung des Kunden (Image und Zugang unter cloud.office.business), off: kein Office"
+            },
+            "business": {
+              "$ref": "#/$defs/cloud_vendor"
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "edition": {
+                    "const": "business"
+                  }
+                },
+                "required": [
+                  "edition"
+                ]
+              },
+              "then": {
+                "required": [
+                  "business"
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "edition": {
+                "const": "enterprise"
+              }
+            },
+            "required": [
+              "edition"
+            ]
+          },
+          "then": {
+            "required": [
+              "enterprise"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

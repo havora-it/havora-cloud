@@ -1,5 +1,5 @@
 /debian/.debhelper/
-/debian/havora-vault/
+/debian/havora-cloud/
 /debian/files
 /debian/*.substvars
 /debian/*.debhelper.log

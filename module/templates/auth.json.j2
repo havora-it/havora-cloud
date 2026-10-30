@@ -1,0 +1,11 @@
+{#- Anmeldung an den Registries der Hersteller (Bezahlfassungen), wie
+    podman login sie schreibt; podman liest sie als hv-cloud aus
+    ~/.config/containers/auth.json -#}
+{%- set auths = {} -%}
+{%- for vendor in [config.cloud.get('enterprise', {}), config.cloud.office.get('business', {})] -%}
+{%- if vendor.registry is defined -%}
+{%- set host = vendor.image.split('/', 1)[0] -%}
+{%- set _ = auths.update({host: {'auth': (vendor.registry.username ~ ':' ~ secret(vendor.registry.password[7:])) | b64encode}}) -%}
+{%- endif -%}
+{%- endfor -%}
+{{ {'auths': auths} | tojson(indent=2) }}

@@ -1,0 +1,174 @@
+#!/bin/sh
+# Befehle für die Gegenseite werden bewusst lokal zusammengesetzt
+# shellcheck disable=SC2029,SC2086
+# E2E havora-cloud auf dem Proxmox der Sandbox (als root dort): frische VM
+# mit bashclub OS aus der ISO (16 GB RAM), Minimalausstattung (core, host,
+# firewall, crowdsec, identity, proxy) plus havora-cloud mit Collabora
+# CODE aus <eingabe>, havora apply, Container healthy, Anmeldung per SSO
+# mit TOTP als AD-Nutzer, Rollen aus AD-Gruppen, Dateien per WebDAV, docx
+# in Collabora bearbeiten und speichern, Collabora-Verwaltung gesperrt,
+# nmap von außen, Speicherverbrauch, Neustart mit Tang. Danach VM löschen
+# (--keep: behalten).
+#
+# Aufruf: run-e2e.sh <eingabe> [--keep]
+# <eingabe>: aus tests/vm/eingabe.sh
+# VMID, IP, MAC, PORT: Test-VM und Port des Antwortdatei-Servers
+set -u
+input=$(cd "$1" && pwd)
+keep=${2:-}
+vmid=${VMID:-9285}
+ip=${IP:-10.91.0.185}
+mac=${MAC:-52:54:00:91:01:85}
+infra=10.91.0.20
+domain=e2e.example.org
+failed=0
+out=/tmp/e2e-cloud-$vmid
+: >"$out-messung.txt"
+ssh_opts="-o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5"
+sut() { timeout 900 ssh $ssh_opts "root@$ip" "cd /; $*"; }
+infra() { timeout 300 ssh $ssh_opts "debian@$infra" "$@"; }
+check() {
+	name=$1
+	shift
+	if "$@" >"$out-check.txt" 2>&1; then
+		echo "OK     $name"
+		grep '^OK ' "$out-check.txt" | sed 's/^OK /       /'
+	else
+		echo "FEHLER $name"
+		sed 's/^/       /' "$out-check.txt" | tail -15
+		failed=$((failed + 1))
+	fi
+	grep '^MESSUNG ' "$out-check.txt" | sed 's/^MESSUNG //' >>"$out-messung.txt"
+}
+wait_sut() {
+	sleep 15
+	for _ in $(seq 60); do sut true 2>/dev/null && return 0; sleep 5; done
+	return 1
+}
+pc() { sut "E2E_DOMAIN=$domain bash /root/e2e/checks.sh $*"; }
+ext() { sut "ip netns exec extern env CLOUD_ADDR=192.0.2.1 python3 /root/cloud-e2e.py $*"; }
+loc() { sut "CLOUD_ADDR=127.0.0.1 python3 /root/cloud-e2e.py $*"; }
+id_e2e() { sut "python3 /root/identity-e2e.py $*"; }
+healthy() {
+	sut "havora status --json" | python3 -c '
+import json, sys
+for c in json.load(sys.stdin)["containers"]:
+    if c["service"] == sys.argv[1] and not c["oneshot"]:
+        print(c["component"], c["active_state"], c["health"], c["image"])' "$1" >"$out-containers.txt" || return 1
+	cat "$out-containers.txt"
+	for c in $2; do
+		grep -q "^$c active healthy registry.havora-it.de/havora-$1/" "$out-containers.txt" || return 1
+	done
+	[ "$(wc -l <"$out-containers.txt")" -eq "$(echo $2 | wc -w)" ]
+}
+status_green() { sut "! /usr/lib/check_mk_agent/local/havora | grep -E '^[123] '"; }
+memory() {
+	sut "for u in opencloud collabora; do echo MESSUNG Speicher \$u: \$((\$(systemctl --user -M hv-cloud@ show -P MemoryCurrent havora-cloud-\$u.service) / 1048576)) MiB; done
+		echo MESSUNG Speicher $1 gesamt: \$(LC_ALL=C free -m | awk '/^Mem:/ {print \$3 \" MiB belegt, \" \$7 \" MiB verfügbar von \" \$2}')
+		echo MESSUNG ARC $1: \$((\$(awk '/^size/ {print \$3}' /proc/spl/kstat/zfs/arcstats) / 1048576)) MiB
+		echo MESSUNG Container $1: \$(havora status --json | python3 -c 'import json,sys; print(len(json.load(sys.stdin)[\"containers\"]))')"
+}
+nmap_extern() {
+	sut "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y nmap >/dev/null
+		ip netns exec extern nmap -n -Pn -sS -p- --min-rate 5000 -oG - -S 192.0.2.7 192.0.2.1 >/tmp/nmap4.txt 2>&1
+		ip netns exec extern nmap -n -Pn -6 -sS -p- --min-rate 5000 -oG - 2001:db8:e2e::1 >/tmp/nmap6.txt 2>&1
+		rc=0
+		for f in 4 6; do
+			open=\$(grep -o '[0-9]*/open/tcp' /tmp/nmap\$f.txt | cut -d/ -f1 | sort -n | xargs)
+			echo \"MESSUNG nmap IPv\$f TCP offen: \$open\"
+			[ \"\$open\" = '80 443' ] || rc=1
+		done
+		exit \$rc"
+}
+
+echo "== VM $vmid ($ip) mit bashclub OS aus der ISO"
+PORT=${PORT:-8185} sh "$input/bashclub-os-sut.sh" "$vmid" "$ip" "$mac" || { echo "Installation gescheitert"; exit 1; }
+# Referenz-Hardware: 16 GB RAM (bashclub-os-sut.sh legt 6 GB an)
+qm stop "$vmid" >/dev/null 2>&1
+qm set "$vmid" --memory 16384 --cores 4 >/dev/null
+qm start "$vmid"
+wait_sut || { echo "Testserver nicht erreichbar"; exit 1; }
+
+thp=$(infra "sudo tang-show-keys" | head -1)
+disk=$(sut "ls /dev/disk/by-id/ | grep -m1 'drive-scsi1$'")
+sut "mkdir -p /root/e2e"
+scp $ssh_opts -q "$input"/* "root@$ip:/root/e2e/"
+sut "cp /root/e2e/crowdsec-apt-source.sh /root/e2e/havora-thirdparty.asc /root/e2e/identity-e2e.py /root/e2e/smtp-sink.py /root/e2e/cloud-e2e.py /root/"
+sut "cat /root/e2e/staende.txt" | sed 's/^/       Stand: /'
+check "Installer-Ersatz (rpool/hv, Tang, Test-Registry)" sut "sh /root/e2e/sut-prepare.sh /dev/disk/by-id/$disk http://$infra $thp $infra"
+check "Testnetz: Pebble, Knot, Namespace extern" pc testnetz
+sut "systemctl stop e2e-backend.service"
+sut "printf 'smtp_password: e2e-platzhalter-smtp\n' >>/root/secrets.yaml && sed 's/__TANG_THP__/$thp/' /root/e2e/havora.yaml >/root/havora.yaml"
+check "Antwortdatei mit Wurzel der ACME-CA" pc antwortdatei
+check "Pakete installieren" sut "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y /root/e2e/*.deb"
+[ "$failed" -eq 0 ] || { echo "== Abbruch: Aufbau gescheitert ($failed Fehler)"; exit 1; }
+
+echo "== Einrichtung"
+check "havora validate (keine WARNUNG zu cloud)" sh -c "ssh $ssh_opts root@$ip 'havora validate' 2>&1 | tee /dev/stderr | grep -q '^OK' && ! ssh $ssh_opts root@$ip 'havora validate' 2>&1 | grep -q 'WARNUNG cloud'"
+check "havora apply -n: Umgebungen ohne Inhalt, Quadlets, Route" sut "havora apply -n >/tmp/plan.txt; grep -q 'opencloud.env: neu, 0600 hv-cloud (enthält Secrets' /tmp/plan.txt && grep -q 'havora-cloud-opencloud.container' /tmp/plan.txt && grep -q 'havora-cloud-collabora.container' /tmp/plan.txt && grep -q 'proxy.d/cloud.caddy' /tmp/plan.txt"
+sut "cat /tmp/plan.txt" >"$out-plan.txt" 2>&1
+check "havora apply" sut "havora apply"
+check "Idempotenz: apply -n leer" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
+check "OpenCloud und Collabora healthy (havora status --json)" healthy cloud "opencloud collabora"
+check "Samba, Authelia, SAMADCON healthy" healthy identity "samba authelia samadcon"
+check "Caddy healthy" healthy proxy caddy
+check "Zertifikat *.$domain von der ACME-CA" pc zertifikat
+# Nur Test: Wurzel der Test-CA in den Zertifikatsspeicher des Hosts (wie
+# eine eigene CA beim Selfhosting), den die Container einbinden; OpenCloud
+# liest die WOPI-Discovery von Collabora erst danach
+check "Wurzel der Test-CA im Host, OpenCloud und Collabora neu gestartet" sut "cp /root/e2e-acme-root.pem /usr/local/share/ca-certificates/e2e-acme.crt && update-ca-certificates >/dev/null && systemctl --user -M hv-cloud@ restart havora-cloud-collabora.service havora-cloud-opencloud.service"
+check "Datasets cloud/data (1M), cloud/state (16K), cloud/cache (ohne Snapshot, ohne zsync)" sut "zfs get -H -o value recordsize rpool/hv/cloud/data | grep -qx 1M && zfs get -H -o value recordsize rpool/hv/cloud/state | grep -qx 16K && zfs get -H -o value com.sun:auto-snapshot,bashclub:zsync rpool/hv/cloud/cache | tr '\\n' ' ' | grep -qx 'false false ' && test \$(stat -c %U /srv/hv/cloud/data) = hv-cloud && test -s /srv/hv/cloud/config/opencloud.yaml"
+check "Ports 9200, 9980 nur auf 127.0.0.1" sut "ss -Htln | awk '{print \$4}' | grep -E ':(9200|9980)\$' | sort | tr '\\n' ' ' | grep -qx '127.0.0.1:9200 127.0.0.1:9980 '"
+check "Ports 9200, 9980 von außen zu" sut "! ip netns exec extern timeout 3 bash -c '</dev/tcp/192.0.2.1/9200' && ! ip netns exec extern timeout 3 bash -c '</dev/tcp/192.0.2.1/9980'"
+check "Container: read-only, Capabilities (OpenCloud keine, Collabora nur SYS_CHROOT), Speichergrenzen" sut "export XDG_RUNTIME_DIR=/run/user/\$(id -u hv-cloud); runuser -u hv-cloud -- env XDG_RUNTIME_DIR=\$XDG_RUNTIME_DIR podman inspect -f '{{.Name}} {{.HostConfig.ReadonlyRootfs}} {{.EffectiveCaps}}' havora-cloud-opencloud havora-cloud-collabora | tee /dev/stderr | tr '\\n' ';' | grep -qx 'havora-cloud-opencloud true \\[\\];havora-cloud-collabora true \\[CAP_SYS_CHROOT\\];' && test \$(systemctl --user -M hv-cloud@ show -P MemoryMax havora-cloud-opencloud.service) = 1610612736"
+sut "systemd-run --unit=e2e-smtp-sink python3 /root/smtp-sink.py 10.77.0.1 1025 /root/smtp-sink" >/dev/null 2>&1
+check "Status ohne WARN/CRIT (Dateiablage, Office, WOPI)" status_green
+sut "havora status" >"$out-status.txt" 2>&1
+sed 's/^/       /' "$out-status.txt"
+check "Speicher nach dem Start" memory "nach Start"
+
+echo "== AD-Nutzer und 2FA (Authelia)"
+check "AD-Nutzer e2e-anna (Domain Admins), e2e-bert" id_e2e users
+check "TOTP für e2e-anna (Code per Mail)" id_e2e totp
+check "TOTP für e2e-bert (Code per Mail)" id_e2e totp-bert
+
+echo "== Dateiablage"
+check "WebFinger und openid-configuration für die Apps" ext webfinger
+check "e2e-bert: Anmeldung per SSO mit TOTP (extern), Rolle user" ext login e2e-bert user
+check "e2e-anna: Anmeldung per SSO mit TOTP (extern), Rolle admin" ext login e2e-anna admin
+check "Rechte: Nicht-Admin ohne Admin-Rechte, Admin mit" ext rights
+check "Dateien hoch- und herunterladen (WebDAV)" ext files e2e-bert
+check "Client-Adresse im Log von Caddy (192.0.2.7)" sut "journalctl -q CONTAINER_NAME=havora-proxy-caddy --since -10min | grep -q '\"host\":\"cloud.$domain\".*' && journalctl -q CONTAINER_NAME=havora-proxy-caddy --since -10min | grep 'cloud.$domain' | grep -q '192.0.2.7'"
+
+echo "== Office (Collabora)"
+check "docx in Collabora öffnen, bearbeiten, speichern (WOPI, extern)" ext office e2e-bert
+check "Collabora: Verwaltung und REST von außen gesperrt" ext office-blocked
+check "Speicher nach dem Bearbeiten" memory "nach Bearbeiten"
+
+echo "== Firewall und CrowdSec"
+check "nmap von außen: nur 80/443 (TCP, IPv4 und IPv6)" nmap_extern
+check "Keine Sperre für den normalen Nutzer (192.0.2.7) nach Dateiablage und Office" sut "! cscli decisions list -o raw | grep -q '192.0.2.7'"
+check "Idempotenz nach den Prüfungen" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
+
+echo "== Neustart"
+sut "systemctl reboot" 2>/dev/null
+check "Testserver wieder erreichbar" wait_sut
+check "rpool/hv entsperrt (Tang)" sut "timeout 120 sh -c 'until test \$(zfs get -H -o value keystatus rpool/hv) = available; do sleep 3; done'"
+check "OpenCloud und Collabora nach Neustart aktiv" sut "timeout 600 sh -c 'until systemctl --user -M hv-cloud@ is-active -q havora-cloud-opencloud.service && systemctl --user -M hv-cloud@ is-active -q havora-cloud-collabora.service; do sleep 5; done'"
+check "Authelia und Caddy nach Neustart aktiv" sut "timeout 420 sh -c 'until systemctl --user -M hv-identity@ is-active -q havora-identity-authelia.service && systemctl --user -M hv-proxy@ is-active -q havora-proxy-caddy.service; do sleep 5; done'"
+check "OpenCloud und Collabora healthy" healthy cloud "opencloud collabora"
+check "Status nach Neustart ohne WARN/CRIT" sh -c "for i in \$(seq 12); do ssh $ssh_opts root@$ip \"! /usr/lib/check_mk_agent/local/havora | grep -E '^[123] '\" && exit 0; sleep 10; done; ssh $ssh_opts root@$ip /usr/lib/check_mk_agent/local/havora | grep -E '^[123] '; exit 1"
+check "apply -n nach Neustart leer" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
+# Namespace extern ist nach dem Neustart weg: vom Server selbst
+check "Anmeldung per SSO nach Neustart, Dateien erhalten, Office" sh -c "ssh $ssh_opts root@$ip 'cd /; CLOUD_ADDR=127.0.0.1 python3 /root/cloud-e2e.py login e2e-bert user && CLOUD_ADDR=127.0.0.1 python3 /root/cloud-e2e.py office e2e-bert'"
+check "Speicher nach Neustart" memory "nach Neustart"
+
+if [ "$keep" != --keep ]; then
+	qm stop "$vmid" >/dev/null 2>&1
+	qm destroy "$vmid" --purge >/dev/null
+	echo "== VM $vmid gelöscht"
+fi
+echo "== Messwerte"
+sed 's/^/       /' "$out-messung.txt"
+echo "== Ergebnis: $failed Fehler"
+[ "$failed" -eq 0 ]
