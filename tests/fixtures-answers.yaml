@@ -32,5 +32,6 @@ identity:
       password: secret:smtp_password
       sender: "Anmeldung <sso@e2e.example.org>"
 modules: {optional: [cloud]}
+antivirus: {enabled: true}
 cloud:
   office: {edition: code}

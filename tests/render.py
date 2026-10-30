@@ -2,13 +2,14 @@
 """Rendert Dateien und Quadlets des Moduls cloud mit dem echten havora-core.
 
 Für Prüfungen außerhalb der CI (die die privaten Repos freehold-core,
-freehold-identity und freehold-proxy nicht lesen darf): Antwortdatei samt
+freehold-identity, freehold-proxy und freehold-antivirus nicht lesen darf): Antwortdatei samt
 Standardwerten, OIDC-Client in der Authelia-Konfiguration, quadlet -dryrun.
 Secrets werden zufällig erzeugt, Fakten fest vorgegeben.
 
 Aufruf: render.py <arbeitsbereich> <ausgabe> [antwortdatei]
   <arbeitsbereich>: Verzeichnis mit freehold-core, freehold-identity,
-  freehold-proxy und freehold-crowdsec (jeweils Stand im Verzeichnis)
+  freehold-proxy, freehold-crowdsec und freehold-antivirus (jeweils Stand
+  im Verzeichnis)
 """
 import shutil
 import sys
@@ -37,7 +38,8 @@ FACTS = {"service_ip": "10.91.0.185", "wireguard_ip": "10.77.0.1", "internal_add
 work = Path(tempfile.mkdtemp())
 modules_dir = work / "modules"
 shutil.copytree(ws / "freehold-core" / "modules" / "host", modules_dir / "host")
-for name, repo in (("identity", "freehold-identity"), ("proxy", "freehold-proxy"), ("crowdsec", "freehold-crowdsec")):
+for name, repo in (("identity", "freehold-identity"), ("proxy", "freehold-proxy"), ("crowdsec", "freehold-crowdsec"),
+                   ("antivirus", "freehold-antivirus")):
     shutil.copytree(ws / repo / "module", modules_dir / name)
 shutil.copytree(here.parent / "module", modules_dir / "cloud")
 modules = load_modules(modules_dir)

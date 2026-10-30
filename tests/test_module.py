@@ -35,13 +35,16 @@ CONFIG = {
     "identity": {"authelia": {"smtp": SMTP}},
     "proxy": {},
     "crowdsec": {},
+    # havora-antivirus aktiv (Basismodul; Standardwerte wie nach apply_defaults)
+    "antivirus": {"enabled": True, "limits": {"max_file_size_mb": 100, "max_scan_size_mb": 400}},
     "cloud": {"edition": "community", "admin_groups": ["Domain Admins"], "space_admin_groups": [],
               "user_groups": ["Domain Users"], "language": "de", "log_level": "warn",
               "office": {"edition": "code"}},
 }
 RULES = ("Notify=healthy", "HealthOnFailure=kill", "Restart=on-failure", "RestartSec=10s", "MemoryHigh=",
          "MemoryMax=", "HealthCmd=", "LogDriver=journald")
-QUADLETS = ["havora-cloud-collabora.container", "havora-cloud-opencloud.container"]
+QUADLETS = ["havora-cloud-collabora.container", "havora-cloud-opencloud.container", "havora-cloud-antivirus.container"]
+AV_WHEN = "config.antivirus is defined and config.antivirus.get('enabled', true)"
 
 
 def env(directory, config):
@@ -104,7 +107,8 @@ def test_module_contract():
     datasets = {d["name"]: d.get("properties", {}) for d in META["datasets"]}
     assert datasets == {"cloud": {}, "cloud/data": {"recordsize": "1M"}, "cloud/state": {"recordsize": "16K"},
                         "cloud/cache": {"com.sun:auto-snapshot": "false", "bashclub:zsync": "false"}}
-    assert META["healthchecks"] == ["havora-cloud-opencloud", "havora-cloud-collabora"]
+    assert META["healthchecks"] == ["havora-cloud-opencloud", "havora-cloud-collabora", "havora-cloud-antivirus"]
+    assert META["groups"] == [{"name": "hv-av-scan", "when": AV_WHEN}]
     assert "secrets" not in META
     assert {e["template"] for e in META["files"]} == {p.name for p in (MODULE / "templates").iterdir()}
     assert [q["file"] for q in META["quadlets"]] == QUADLETS
@@ -113,7 +117,7 @@ def test_module_contract():
 
 
 def test_module_yaml_against_core_schema_shape():
-    allowed = {"name", "package", "tier", "user", "subids", "datasets", "requires", "publish", "hostnames",
+    allowed = {"name", "package", "tier", "user", "groups", "subids", "datasets", "requires", "publish", "hostnames",
                "oidc_clients", "databases", "secrets", "healthchecks", "notices", "checks", "status_checks",
                "files", "quadlets", "enable"}
     assert set(META) <= allowed
@@ -250,7 +254,12 @@ def test_quadlet_rules(name):
     assert c["DropCapability"] == "all" and s["RestartSec"] == "10s"
     assert "geheim-" not in text
     ports = re.findall(r"^PublishPort=(.*)$", text, re.MULTILINE)
-    assert len(ports) == 1 and ports[0].startswith("127.0.0.1:")
+    assert all(p.startswith("127.0.0.1:") for p in ports)
+    if "antivirus" in name:
+        # Netz von OpenCloud: keine eigenen Ports, Namen oder Zertifikate
+        assert c["Network"] == "havora-cloud-opencloud.container" and not ports and "AddHost" not in c
+        return
+    assert len(ports) == (2 if "opencloud" in name else 1)
     loopback = "198.18.0.3" if "collabora" in name else "169.254.1.3"
     assert f"Network=pasta:--map-host-loopback,{loopback}\n" in text
     assert re.findall(r"^AddHost=\S+:(\S+)$", text, re.MULTILINE) and \
@@ -262,7 +271,9 @@ def test_quadlet_opencloud():
     q, text = quadlet("havora-cloud-opencloud.container")
     c = q["Container"]
     assert c["Image"] == "registry.havora-it.de/havora-cloud/opencloud:7.2"
-    assert c["User"] == "0:0" and "UserNS" not in c and c["PublishPort"] == "127.0.0.1:9200:9200/tcp"
+    assert c["User"] == "0:0" and "UserNS" not in c
+    assert re.findall(r"^PublishPort=(.*)$", text, re.MULTILINE) == ["127.0.0.1:9200:9200/tcp",
+                                                                     "127.0.0.1:9277:9277/tcp"]
     for host in ("sso", "cloud", "office"):
         assert f"AddHost={host}.muster.de:169.254.1.3\n" in text
     for v in ("%h/config:/etc/opencloud", "%h/state:/var/lib/opencloud", "%h/data:/data", "%h/cache:/cache"):
@@ -378,4 +389,112 @@ def test_package_install_paths():
     install = (ROOT / "debian" / "havora-cloud.install").read_text().split()
     assert install == ["module/*", "usr/share/havora/modules/cloud"]
     control = (ROOT / "debian" / "control").read_text()
-    assert "havora-core (>= 0.10.1)" in control and "openssl" in control
+    assert "havora-core (>= 0.10.2)" in control and "openssl" in control
+
+
+# --- Virenscan (havora-antivirus) ------------------------------------------
+
+def antivirus_states():
+    """(Konfiguration, aktiv): havora-antivirus aktiv, ohne Entscheidung, aus, nicht installiert."""
+    off = copy.deepcopy(CONFIG)
+    off["antivirus"]["enabled"] = False
+    undecided = copy.deepcopy(CONFIG)
+    del undecided["antivirus"]["enabled"]
+    missing = copy.deepcopy(CONFIG)
+    del missing["antivirus"]
+    return [(CONFIG, True), (undecided, True), (off, False), (missing, False)]
+
+
+def test_antivirus_conditions_and_notice():
+    quad = {q["file"]: q for q in META["quadlets"]}
+    notices = {n["path"]: n for n in META["notices"]}
+    assert quad["havora-cloud-antivirus.container"]["when"] == AV_WHEN
+    for config, active in antivirus_states():
+        assert condition(META["groups"][0]["when"], config) is active
+        assert condition(quad["havora-cloud-antivirus.container"]["when"], config) is active
+        # Ohne Virenscanner nur ein Hinweis (info), die WARN kommt von havora-antivirus
+        assert condition(notices["cloud/antivirus"]["when"], config) is not active
+    assert notices["cloud/antivirus"]["level"] == "info"
+
+
+def test_antivirus_opencloud_env_and_unit():
+    for config, active in antivirus_states():
+        e = environment(config=config)
+        assert (e.get("POSTPROCESSING_STEPS") == "virusscan") is active
+        assert not any(k.startswith("ANTIVIRUS_") for k in e)
+        q, text = quadlet("havora-cloud-opencloud.container", config)
+        assert ("Wants=havora-cloud-antivirus.service" in text) is active
+        assert ("PublishPort=127.0.0.1:9277:9277/tcp" in text) is active
+        # Der Scan läuft nie im Prozess von OpenCloud (os.Exit ohne clamd)
+        assert "antivirus" not in e.get("OC_ADD_RUN_SERVICES", "")
+
+
+def antivirus_env(config=None):
+    q, text = quadlet("havora-cloud-antivirus.container", config)
+    values = {}
+    for line in re.findall(r"^Environment=(.*)$", text, re.MULTILINE):
+        key, _, value = line.partition("=")
+        values[key] = value
+    return q, text, values
+
+
+def test_antivirus_quadlet():
+    q, text, e = antivirus_env()
+    c, u = q["Container"], q["Unit"]
+    assert c["Image"] == "registry.havora-it.de/havora-cloud/opencloud:7.2"
+    assert c["Network"] == "havora-cloud-opencloud.container" and u["BindsTo"] == "havora-cloud-opencloud.service"
+    assert c["User"] == "0:0" and c["PodmanArgs"] == "--group-add=keep-groups"
+    assert "Volume=/run/havora-antivirus:/run/clamav\n" in text and "Volume=%h/config:/etc/opencloud:ro\n" in text
+    assert "Volume=%h/data" not in text
+    assert c["Exec"] == '-c "exec opencloud antivirus server"'
+    assert c["HealthCmd"] == "curl -fsS -o /dev/null http://127.0.0.1:9277/readyz"
+    assert e["ANTIVIRUS_SCANNER_TYPE"] == "clamav" and e["ANTIVIRUS_CLAMAV_SOCKET"] == "/run/clamav/clamd.sock"
+    assert e["ANTIVIRUS_INFECTED_FILE_HANDLING"] == "delete"
+    assert e["ANTIVIRUS_MAX_SCAN_SIZE"] == "100MB" and e["ANTIVIRUS_MAX_SCAN_SIZE_MODE"] == "partial"
+    assert e["ANTIVIRUS_DEBUG_ADDR"] == "0.0.0.0:9277" and e["ANTIVIRUS_LOG_LEVEL"] == "info"
+    assert q["Service"]["MemoryMax"] == "256M"
+
+
+def test_antivirus_scan_size_follows_clamd():
+    """MB bei OpenCloud sind 10^6 Byte, M bei clamd (StreamMaxLength) 2^20: immer darunter."""
+    for mb in (1, 25, 100, 4000):
+        config = copy.deepcopy(CONFIG)
+        config["antivirus"]["limits"]["max_file_size_mb"] = mb
+        value = antivirus_env(config)[2]["ANTIVIRUS_MAX_SCAN_SIZE"]
+        assert value == f"{mb}MB" and int(value[:-2]) * 10**6 < mb * 2**20
+
+
+def test_antivirus_infected_files():
+    config = configured(antivirus={"infected_files": "abort"})
+    assert antivirus_env(config)[2]["ANTIVIRUS_INFECTED_FILE_HANDLING"] == "abort"
+    root = {"$defs": SCHEMA["$defs"], **SCHEMA["properties"]["cloud"]}
+    validator = jsonschema.Draft202012Validator(root)
+    prop = SCHEMA["properties"]["cloud"]["properties"]["antivirus"]
+    assert prop["properties"]["infected_files"]["default"] == "delete"
+    for good in ({"antivirus": {}}, {"antivirus": {"infected_files": "abort"}}):
+        assert not list(validator.iter_errors(good)), good
+    for bad in ({"antivirus": {"infected_files": "continue"}}, {"antivirus": {"enabled": False}}):
+        assert list(validator.iter_errors(bad)), bad
+
+
+def test_status_antivirus(tmp_path):
+    status = load_status()
+    status.HOME = tmp_path
+    for config, active in antivirus_states():
+        (tmp_path / "status.env").write_text(render("status.env.j2", config))
+        s = status.settings()
+        assert s["ANTIVIRUS"] == ("on" if active else "off") and s["INFECTED_FILES"] == "delete"
+    out = subprocess.run([sys.executable, str(MODULE / "bin" / "status")], capture_output=True, text=True,
+                         env={"HAVORA_HOME": str(tmp_path)}, timeout=60)
+    assert out.stdout.splitlines()[-1].startswith('0 "Virenscan Dateiablage" - aus: havora-antivirus nicht aktiv')
+    (tmp_path / "status.env").write_text(render("status.env.j2", CONFIG))
+    out = subprocess.run([sys.executable, str(MODULE / "bin" / "status")], capture_output=True, text=True,
+                         env={"HAVORA_HOME": str(tmp_path)}, timeout=60)
+    # Ohne laufenden Dienst: CRIT
+    assert re.fullmatch(r'2 "Virenscan Dateiablage" - nicht erreichbar: .*', out.stdout.splitlines()[-1])
+    status.get = lambda host, path, port=None, tls=False: (200, b"ok")
+    assert status.antivirus(status.settings()) == (
+        0, "Uploads werden über clamd (havora-antivirus) geprüft, infizierte Dateien werden gelöscht")
+    status.get = lambda host, path, port=None, tls=False: (503, b'{"clamd":\n "down"}')
+    state, text = status.antivirus(status.settings())
+    assert state == 2 and "\n" not in text and "HTTP 503" in text
