@@ -119,6 +119,12 @@ Aufbau wie havora-vault (Pebble, Knot, Namespace `extern` mit 192.0.2.7 als öff
 - nmap von außen (IPv4 und IPv6, alle TCP-Ports): offen nur 80 und 443. Keine CrowdSec-Sperre für den Nutzer nach Dateiablage und Office.
 - Neustart: Entsperren über Tang, beide Container healthy, Status grün, `apply -n` leer, Anmeldung, Dateien und Office wieder.
 
+**VM-Test Virenscan** (havora-cloud 0.2.0, VM 9288, 2026-10-31) ✅ 62 Prüfungen, 0 Fehler; Minimalausstattung plus havora-antivirus 0.3.1 und havora-cloud, sonst `main` (havora-core 0.10.2):
+- `hv-cloud` in `hv-av-scan`, `havora-cloud-antivirus` healthy im Netz von OpenCloud mit dem Socket von havora-antivirus, read-only, ohne Capabilities, `MemoryMax=256M`; Port 9277 nur auf `127.0.0.1`. Nach einem Neustart von OpenCloud kommt der Virenscan wieder.
+- EICAR per WebDAV (extern): direkt nach dem PUT 425 bzw. schon 404, danach gelöscht (GET/PROPFIND 404, nicht mehr unter `/srv/hv/cloud`), Fund im Journal (`infected`, `outcome delete`). Eine saubere Datei geht durch; 24 MiB hoch und runter samt Scan in etwa 2 s.
+- `antivirus.enabled: false`: `validate` meldet nur `HINWEIS cloud/antivirus`, keine WARNUNG zu cloud. `apply` entfernt den Container und `virusscan`, der Status bleibt grün („Virenscan Dateiablage“ 0, „aus“), Uploads sind sofort abrufbar, `apply -n` leer. Wieder eingeschaltet: healthy, EICAR wieder gelöscht.
+- Neustart mit Tang: alle drei Container healthy, Status grün, EICAR wird gelöscht, eine saubere Datei geht durch. Speicher des Scan-Containers 39–52 MiB.
+
 **Speicher** (MemoryCurrent der Units; VM mit 16 GB, gesamt inkl. ARC):
 
 | Zeitpunkt | OpenCloud | Collabora | Server gesamt belegt | ARC |
