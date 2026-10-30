@@ -1,0 +1,122 @@
+# havora-cloud
+
+Repo `freehold-cloud` (interner Codename, siehe `freehold-docs/architektur/repos.md`).
+
+Dateiablage und Office im Browser von Havora Workspace, Modul `cloud` für `havora` (optional: `havora module enable cloud`). Grundlage sind OpenCloud (Image `havora-cloud/opencloud`) und Collabora Online (Image `havora-cloud/collabora`, Collabora Online Development Edition), beide unverändert aus `freehold-images`. Prototyp nach ADR 0024 (Dateien und Office: OpenCloud + Collabora, jeweils Community- und Bezahlfassung). „OpenCloud“ und „Collabora Online“ sind Marken ihrer Hersteller; havora-cloud ist von keinem der beiden.
+
+Stand 0.1.0:
+- OpenCloud läuft rootless im Container `havora-cloud-opencloud`, Collabora in `havora-cloud-collabora`, beide beim Dienstnutzer `hv-cloud`, nur auf `127.0.0.1:9200` bzw. `127.0.0.1:9980`.
+- Öffentlich unter `cloud.<domain>` (Dateiablage) und `office.<domain>` (Collabora) über havora-proxy.
+- Anmeldung nur per SSO über Authelia (havora-identity, 2FA Pflicht). Kein lokales Konto, kein Admin-Konto in OpenCloud, keine Anmeldung mit Passwort (WebDAV nur mit Token).
+- Konten entstehen bei der ersten Anmeldung eines AD-Nutzers aus den Claims, Rollen kommen aus seinen AD-Gruppen.
+- Collabora öffnet Dokumente per WOPI nur aus der Dateiablage; Admin-Konsole aus, REST-Schnittstellen am Proxy gesperrt.
+
+## Was `havora apply` einrichtet
+
+| Was | Wo |
+|---|---|
+| Home von `hv-cloud`: Umgebungen, Konfiguration von OpenCloud (`config/opencloud.yaml` mit den Dienst-Secrets aus `opencloud init`, `config/proxy.yaml` Rollen, `config/csp.yaml`), Proof-Key von Collabora, Podman-Speicher | `<pool>/hv/cloud` → `/srv/hv/cloud` |
+| Dateien der Nutzer und Spaces (Treiber `posix`: echte Dateien, Metadaten in xattrs) | `<pool>/hv/cloud/data` (recordsize 1M) → `/data` |
+| Zustand ohne Dateien: Konten und Gruppen (internes Verzeichnis), Ereignisse (NATS), Metadaten-Speicher, Suchindex | `<pool>/hv/cloud/state` (recordsize 16K) → `/var/lib/opencloud` |
+| Vorschaubilder (Wegwerfdaten: ohne Update-Snapshots, `com.sun:auto-snapshot=false`, und ohne Replikation, `bashclub:zsync=false`) | `<pool>/hv/cloud/cache` → `/cache` |
+| Einstellungen als Umgebung (0600, enthält das SMTP-Passwort) | `/srv/hv/cloud/opencloud.env`, `/srv/hv/cloud/collabora.env` |
+| Quadlets | `/etc/containers/systemd/users/<UID>/havora-cloud-{opencloud,collabora}.container` |
+| Routen bei havora-proxy | `/etc/havora/proxy.d/cloud.caddy` |
+| Öffentliche OIDC-Clients `opencloud-web`, `-desktop`, `-android`, `-ios` (ohne Secret, PKCE; havora-core ≥ 0.10.1, havora-identity ≥ 0.7.0) | Konfiguration von havora-identity |
+| Anmeldung an der Registry des Herstellers (nur Bezahlfassungen) | `/srv/hv/cloud/.config/containers/auth.json` (0600) |
+| Dienste in `havora status`: „Dateiablage“, „Office“, „Office in der Dateiablage“ | `module/bin/status`, Adressen aus `/srv/hv/cloud/status.env` |
+
+Replikation (bashclub-zsync) und Update-Snapshots erfassen `cloud`, `cloud/data` und `cloud/state` mit; `havora snapshot` legt sie atomar zusammen an.
+
+**Container:**
+- Images `registry.havora-it.de/havora-cloud/opencloud:7.2` und `…/collabora:26.04`, `AutoUpdate=registry`.
+- Beide `ReadOnly=true`, `NoNewPrivileges`, `DropCapability=all`. Collabora braucht zusätzlich `SYS_CHROOT` für die Jails der Dokumente (nur im Namensraum des Dienstnutzers; die Jails selbst baut coolwsd mit Mount-Namensräumen). Upstream setzt `SYS_ADMIN` und `seccomp=unconfined`, beides ist hier nicht nötig (lokal und auf der VM geprüft).
+- OpenCloud läuft als root im Container (= `hv-cloud` auf dem Host, ohne Capabilities), damit ihm die Datasets gehören; Collabora als UID 1001 des Images (ein subuid). Kein `UserNS=keep-id`: Podman kopiert dafür beim ersten Start alle Schichten des Images, bei Collabora (1,3 GB) auf ZFS über fünf Minuten (auf der VM gemessen, Start lief in den Timeout).
+- Grenzen: je `MemoryHigh=1G`, `MemoryMax=1536M` (Messwerte siehe unten).
+- Healthchecks `curl …/status.php` (OpenCloud) und `coolwsd --probe` (Collabora) mit `Notify=healthy`, `HealthOnFailure=kill`, `Restart=on-failure`, `RestartSec=10s`.
+- **Wege über den Proxy:** OpenCloud holt die OIDC-Konfiguration von `sso.<domain>` und die WOPI-Discovery von `office.<domain>`, Collabora ruft WOPI unter `cloud.<domain>/wopi` auf. Beide erreichen dafür havora-proxy auf dem Host über `Network=pasta:--map-host-loopback,<adresse>` und `AddHost=…:<adresse>`: OpenCloud wie havora-vault mit `169.254.1.3`, Collabora mit `198.18.0.3`, weil Collabora Verbindungen zu link-local-Adressen sperrt (Schutz vor Zugriffen auf Metadaten-Dienste der Cloud-Anbieter; `198.18.0.0/15` ist für Messungen reserviert und wird nicht geroutet). Zertifikate: `/etc/ssl/certs/ca-certificates.crt` des Hosts; nach einem Wechsel der eigenen Wurzeln (`update-ca-certificates`) beide Container neu starten.
+- **WOPI:** OpenCloud prüft die Unterschrift von Collabora (Proof-Key, `/srv/hv/cloud/collabora/proof_key`, beim ersten Start erzeugt); WOPI-Aufrufe ohne sie weist es auch mit gültigem Token ab. Collabora nimmt WOPI nur von `cloud.<domain>` an (`aliasgroup1`), externe Inhalte in Dokumenten nur von dort, REST-Aufrufe nur von 127.0.0.1.
+- Logs ins Journal (`LogDriver=journald`, Kennungen `opencloud` und `coolwsd`).
+
+## Antwortdatei
+
+```yaml
+modules: {optional: [cloud]}
+domain:
+  primary: muster-stb.de
+  hostnames: {cloud: dateien, office: buero}   # optional (Standard cloud, office)
+cloud:
+  edition: community             # community | enterprise (OpenCloud-Abo des Kunden)
+  admin_groups: [Domain Admins]  # Rolle Admin
+  space_admin_groups: []         # Rolle Space-Admin
+  user_groups: [Domain Users]    # Rolle User; Standard: alle AD-Nutzer
+  language: de
+  log_level: warn                # error | warn | info | debug
+  smtp: {...}                    # optional, wie vault.smtp; sonst identity.authelia.smtp
+  office:
+    edition: code                # code | business | off; ohne Angabe bleibt Collabora aus
+```
+
+- **Rollen:** OpenCloud vergibt die Rolle aus dem Claim `groups` von Authelia (`PROXY_ROLE_ASSIGNMENT_DRIVER=oidc`), die erste passende Gruppe gilt (Admin vor Space-Admin vor User). Wer in keiner der Gruppen ist, wird bei der Anmeldung abgewiesen. `Domain Users` steht seit havora-identity 0.7.0 für jeden AD-Nutzer im Claim (im AD die primäre Gruppe, nicht in `member`). Eine eigene Gruppe, etwa „Dateiablage“, beschränkt die Nutzung auf deren Mitglieder (Lizenzzählung bei Bezahlfassungen).
+- **Konten:** entstehen bei der ersten Anmeldung (`PROXY_AUTOPROVISION_ACCOUNTS`), Name = `preferred_username` (sAMAccountName), dazu Mail, Anzeigename und Gruppen aus den Claims. Kolleginnen, die sich noch nie angemeldet haben, findet die Freigabe-Suche noch nicht (siehe Offen).
+- **Apps:** Desktop-, Android- und iOS-App holen Client-ID und Scopes (mit `groups`) per WebFinger; die Desktop-App kann das ab 4.0, ältere Apps nutzen feste Client-IDs, die hier nicht eingetragen sind.
+- **Öffentliche Links** nur mit Passwort.
+
+### Editionen (Lizenznehmer ist der Kunde, ADR 0024)
+
+| Schalter | Community (Standard) | Bezahlfassung |
+|---|---|---|
+| `cloud.edition` | `community`: OpenCloud aus `registry.havora-it.de` | `enterprise`: `cloud.enterprise.image` (Image des Herstellers mit Tag auf der Linie) und `cloud.enterprise.registry` (`username`, `password: secret:…`) |
+| `cloud.office.edition` | `code`: Collabora Online Development Edition, laut Hersteller nicht für den Produktivbetrieb empfohlen; die Angabe ist die Bestätigung des Kunden (Typ B) | `business`: `cloud.office.business.image` und `.registry` |
+
+Bezahlfassungen werden nicht gespiegelt und nicht von Havora signiert; der Server zieht sie mit den Zugangsdaten des Kunden direkt vom Hersteller (`auth.json` von podman). Wechsel ohne Datenmigration: Daten und Konfiguration bleiben, nur das Image wechselt. **Ungetestet**, bis ein Test-Schlüssel der Hersteller vorliegt: welches Image und welche Registry OpenCloud bzw. Collabora ausliefern, ob ein Lizenzschlüssel zusätzlich in die Konfiguration muss (Collabora: Bauanleitung mit Kundenschlüssel; OpenCloud: Funktionen der Stufen Professional/Premium). Die Felder sind darauf vorbereitet, ein Schlüsselfeld kommt mit der Herstellerangabe dazu.
+
+## CrowdSec
+
+Für OpenCloud und Collabora gibt es keine Collection im Hub (Stand 2026-10-30, gesucht nach opencloud, ocis, owncloud, collabora, wopi). Es reichen die Szenarien von havora-proxy (`crowdsecurity/caddy`, HTTP-Szenarien auf alle Zugriffe über Caddy) und von havora-identity (Fehlanmeldungen an Authelia, denn angemeldet wird nur dort). Deshalb keine eigene Erfassung des Journals. Offen: Fehlversuche bei passwortgeschützten öffentlichen Links (eigener Parser), Fehlalarme der HTTP-Szenarien bei Sync-Clients beobachten (im E2E keine Sperre).
+
+## Bauen und testen
+
+```
+tests/run-in-container.sh                            # SUITE=trixie (Standard)
+python3 tests/render.py <arbeitsbereich> <ausgabe>   # gegen das echte havora-core, identity, proxy, crowdsec
+python3 ../freehold-ci/lint/quadlet-lint.py --dryrun module/quadlet
+```
+
+**`tests/ci.sh`** (auch in der Forgejo-CI): Lint (shellcheck, pyflakes3, gitleaks), pytest (Modulvertrag, öffentliche Clients, Schema, Umgebungen, Rollen, CSP, Collabora-Parameter, Routen, Quadlet-Regeln, Editionen, Statusprüfung), Paketbau, lintian, Installationstest. Danach der Quadlet-Lint aus freehold-ci.
+
+### E2E auf der VM
+
+```
+tests/vm/eingabe.sh <arbeitsbereich> <eingabe>   # lokal: Pakete bauen (core, firewall, crowdsec, proxy, identity, cloud)
+tests/vm/run-e2e.sh <eingabe> [--keep]           # auf dem Proxmox der Sandbox, VM 9285 (10.91.0.185), 16 GB RAM
+```
+
+Aufbau wie havora-vault (Pebble, Knot, Namespace `extern` mit 192.0.2.7 als öffentlicher Client, Test-SMTP, AD-Nutzer mit TOTP). `tests/vm/cloud-e2e.py` prüft: Anmeldung per SSO (Passwort + TOTP, Code-Flow mit PKCE ohne Secret), Konto und Rolle aus der AD-Gruppe, Nicht-Admin ohne Admin-Rechte, WebDAV hoch/runter (auch 24 MiB), WebDAV ohne Token bzw. mit AD-Passwort abgewiesen, WebFinger für die Apps, docx über `/app/open` in Collabora öffnen, per WebSocket Text einfügen und speichern (PutFile) und das Ergebnis per WebDAV lesen, Admin-Konsole/Metriken/convert-to von außen 403, nmap von außen, Neustart mit Tang, Speicherverbrauch.
+
+**VM-Test** auf dem Proxmox der Sandbox (VM 9285, bashclub OS aus der testing-ISO, 4 vCPU, 16 GB RAM, 2026-10-30) ✅ 43 Prüfungen, 0 Fehler; mit havora-core 0.10.1 und havora-identity 0.7.0 (Branches der PRs), sonst `main`:
+- `validate` ohne Warnung zu cloud, `apply`, Idempotenz, OpenCloud und Collabora healthy, Datasets mit recordsize und Eigenschaften, Ports nur auf `127.0.0.1`, read-only, Capabilities (OpenCloud keine, Collabora nur `SYS_CHROOT`), Status grün („Dateiablage“, „Office“, „Office in der Dateiablage“).
+- Anmeldung per SSO mit Passwort und TOTP aus dem Namespace `extern`: e2e-bert Rolle user (Gruppen `Domain Users`), e2e-anna Rolle admin (`Domain Admins`); e2e-bert darf keinen Space anlegen und keine Nutzer auflisten (403), e2e-anna schon; in OpenCloud nur die beiden AD-Konten, kein lokaler Admin.
+- WebDAV hoch/runter (24 MiB, Prüfsumme gleich, Datei als echte Datei unter `/srv/hv/cloud/data/users/…`), ohne Token und mit AD-Passwort abgewiesen.
+- docx über `/app/open` in Collabora geladen, Text eingefügt, gespeichert; das Dokument per WebDAV enthält den Text. WOPI ohne Proof-Key abgewiesen. Collabora von außen: Discovery 200, Admin-Konsole, Metriken, `convert-to` 403.
+- nmap von außen (IPv4 und IPv6, alle TCP-Ports): offen nur 80 und 443. Keine CrowdSec-Sperre für den Nutzer nach Dateiablage und Office.
+- Neustart: Entsperren über Tang, beide Container healthy, Status grün, `apply -n` leer, Anmeldung, Dateien und Office wieder.
+
+**Speicher** (MemoryCurrent der Units; VM mit 16 GB, gesamt inkl. ARC):
+
+| Zeitpunkt | OpenCloud | Collabora | Server gesamt belegt | ARC |
+|---|---|---|---|---|
+| nach dem Start | 100 MiB | 403 MiB | 4263 MiB | 2582 MiB |
+| nach Bearbeiten eines Dokuments | 131 MiB | 415 MiB | 4398 MiB | 2617 MiB |
+| nach Neustart, Anmeldung, Office | 299 MiB | 568 MiB | 2410 MiB | 668 MiB |
+
+Die Grenzen (je `MemoryHigh=1G`, `MemoryMax=1536M`) lassen Luft für mehrere gleichzeitig geöffnete Dokumente (Collabora braucht je Dokument etwa 50–150 MiB zusätzlich); unter Last nachmessen.
+
+## Offen
+
+- **Verzeichnis:** OpenCloud kennt Nutzer erst nach ihrer ersten Anmeldung. Eine Anbindung an Samba per LDAP (nur lesen, `objectGUID`) würde alle AD-Nutzer und -Gruppen für Freigaben anbieten; braucht ein Dienstkonto in havora-identity.
+- **Virenscan** neuer Dateien über havora-antivirus (OpenCloud-Dienst `antivirus`, clamd-Socket): braucht Gruppen für Dienstnutzer im Modulvertrag (`hv-av-scan`).
+- **Mobil-Apps** mit fester Client-ID (ältere Versionen) und die Android-App mit WebFinger sind nicht geprüft.
+- **Bezahlfassungen** erst mit Test-Schlüssel der Hersteller (siehe Editionen).
+
+Lizenz: AGPL-3.0-or-later.
