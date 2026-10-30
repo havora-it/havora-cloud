@@ -44,6 +44,9 @@ identity:
       username: havora
       password: secret:smtp_password
       sender: "Anmeldung <sso@e2e.example.org>"
+# Virenscanner an (havora-antivirus); run-e2e.sh schaltet ihn zwischendurch
+# aus und wieder ein
+antivirus: {enabled: true}
 cloud:
   # Kunde hat Collabora CODE bewusst gewählt (ADR 0024, Typ B)
   office: {edition: code}

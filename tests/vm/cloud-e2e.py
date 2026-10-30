@@ -35,6 +35,9 @@ STATE = Path("/root/cloud-e2e.json")
 ROLES = {"71881883-1768-46bd-a24d-a356a2afdf7f": "admin", "2aadd357-682c-406b-8874-293091995fdd": "spaceadmin",
          "d7beeea8-8ff4-406b-8fb6-ab2dd81e6b11": "user", "38071a68-456a-4553-846a-fa67bf5596cc": "user-light"}
 MARK = "Havora E2E bearbeitet"
+# Testdatei der Virenscanner (eicar.org), zusammengesetzt, damit diese Datei
+# selbst nicht als Fund gilt
+EICAR = ("X5O!P%@AP[4\\PZX54(P^)7CC)7}$" + "EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*").encode()
 
 spec = importlib.util.spec_from_file_location("identity_e2e", "/root/identity-e2e.py")
 identity = importlib.util.module_from_spec(spec)
@@ -209,6 +212,16 @@ def webdav(b, method, name, body=None, headers=None):
                      headers)
 
 
+def wait_ready(b, name, seconds=180):
+    """GET, bis der Upload die Nachbearbeitung (Virenscan) hinter sich hat: 425 heißt noch in Bearbeitung."""
+    deadline = time.time() + seconds
+    while True:
+        status, headers, data = webdav(b, "GET", name)
+        if status != 425 or time.time() > deadline:
+            return status, data
+        time.sleep(1)
+
+
 def docx(text):
     """Kleinstes gültiges Word-Dokument (OOXML) mit einem Absatz."""
     out = io.BytesIO()
@@ -239,7 +252,7 @@ def step_files(user="e2e-bert"):
     status, _, data = webdav(b, "PUT", "e2e.txt", small)
     if status not in (201, 204):
         fail(f"PUT e2e.txt: HTTP {status} {data[:200]!r}")
-    status, _, data = webdav(b, "GET", "e2e.txt")
+    status, data = wait_ready(b, "e2e.txt")
     if status != 200 or data != small:
         fail(f"GET e2e.txt: HTTP {status}, Inhalt {'gleich' if data == small else 'anders'}")
     big = os.urandom(24 * 1024 * 1024)
@@ -249,7 +262,7 @@ def step_files(user="e2e-bert"):
     if status not in (201, 204):
         fail(f"PUT e2e-gross.bin: HTTP {status}")
     t = time.time()
-    status, _, data = webdav(b, "GET", "e2e-gross.bin")
+    status, data = wait_ready(b, "e2e-gross.bin")
     down = time.time() - t
     if status != 200 or hashlib.sha256(data).digest() != hashlib.sha256(big).digest():
         fail(f"GET e2e-gross.bin: HTTP {status}, Prüfsumme {'gleich' if data == big else 'anders'}")
@@ -259,7 +272,7 @@ def step_files(user="e2e-bert"):
     found = [p for p in Path("/srv/hv/cloud/data").rglob("e2e-gross.bin")]
     if not found or found[0].stat().st_size != len(big):
         fail("e2e-gross.bin nicht als Datei unter /srv/hv/cloud/data (posix-Treiber)")
-    print(f"OK {user}: WebDAV hoch/runter (24 MiB in {up:.1f} s / {down:.1f} s, Prüfsumme gleich), "
+    print(f"OK {user}: WebDAV hoch/runter (24 MiB in {up:.1f} s / {down:.1f} s inkl. Nachbearbeitung, Prüfsumme gleich), "
           f"Datei liegt unter {found[0].parent}")
     status, _, _ = Browser().request("GET", f"https://{host('cloud')}/remote.php/webdav/e2e.txt")
     if status != 401:
@@ -270,6 +283,51 @@ def step_files(user="e2e-bert"):
     if status != 401:
         fail(f"WebDAV mit AD-Passwort (Basic): HTTP {status}, erwartet 401")
     print("OK WebDAV ohne Anmeldung und mit AD-Passwort (Basic Auth) abgewiesen")
+
+
+# --- Virenscan (havora-antivirus) -------------------------------------------
+
+def step_virus(user="e2e-bert", mode="on"):
+    """mode on: EICAR wird nach dem Scan gelöscht, eine saubere Datei geht durch.
+    mode off: kein Virenscan, beide Dateien sind sofort wieder abrufbar."""
+    b, _ = login(user)
+    name = f"eicar-{secrets.token_hex(3)}.com"
+    clean_name = f"sauber-{secrets.token_hex(3)}.txt"
+    clean = ("Sauber " + secrets.token_hex(16)).encode() * 1000
+    status, _, data = webdav(b, "PUT", name, EICAR)
+    if status not in (201, 204):
+        fail(f"PUT {name}: HTTP {status} {data[:200]!r}")
+    status, _, _ = webdav(b, "PUT", clean_name, clean)
+    if status not in (201, 204):
+        fail(f"PUT {clean_name}: HTTP {status}")
+    if mode == "off":
+        status, _, data = webdav(b, "GET", name)
+        if status != 200 or data != EICAR:
+            fail(f"ohne Virenscan: GET {name} HTTP {status}, erwartet 200 sofort")
+        status, _, data = webdav(b, "GET", clean_name)
+        if status != 200 or data != clean:
+            fail(f"ohne Virenscan: GET {clean_name} HTTP {status}")
+        webdav(b, "DELETE", name)
+        print(f"OK ohne Virenscan: Uploads sofort abrufbar (keine Nachbearbeitung), {name} wieder gelöscht")
+        return
+    first, _, _ = webdav(b, "GET", name)
+    t = time.time()
+    status, data = wait_ready(b, name)
+    if status != 404:
+        fail(f"EICAR {name} nach dem Scan: HTTP {status} {data[:100]!r}, erwartet 404 (gelöscht)")
+    took = time.time() - t
+    status, _, _ = webdav(b, "PROPFIND", name, None, {"Depth": "0"})
+    if status != 404:
+        fail(f"PROPFIND {name}: HTTP {status}, erwartet 404")
+    left = [str(p) for p in Path("/srv/hv/cloud").rglob(name)]
+    if left:
+        fail(f"EICAR liegt noch auf dem Dataset: {left}")
+    print(f"OK EICAR {name}: direkt nach dem PUT HTTP {first} (425 = in Bearbeitung), nach {took:.1f} s "
+          "gelöscht (GET/PROPFIND 404, nicht mehr unter /srv/hv/cloud)")
+    status, data = wait_ready(b, clean_name)
+    if status != 200 or data != clean:
+        fail(f"saubere Datei {clean_name}: HTTP {status}, Inhalt {'gleich' if data == clean else 'anders'}")
+    print(f"OK saubere Datei {clean_name} ({len(clean)} Byte) nach dem Scan abrufbar, Inhalt gleich")
 
 
 # --- Collabora (WOPI) ---------------------------------------------------------
@@ -455,7 +513,7 @@ def step_webfinger():
 
 def main():
     steps = {"login": step_login, "rights": step_rights, "files": step_files, "office": step_office,
-             "office-blocked": step_office_blocked, "webfinger": step_webfinger}
+             "office-blocked": step_office_blocked, "webfinger": step_webfinger, "virus": step_virus}
     steps[sys.argv[1]](*sys.argv[2:])
 
 
