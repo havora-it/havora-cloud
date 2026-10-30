@@ -151,7 +151,7 @@ check "   Fund im Journal (opencloud-antivirus: infected, outcome delete)" sut "
 check "Keine Sperre für den normalen Nutzer (192.0.2.7) nach dem Virenscan" sut "! cscli decisions list -o raw | grep -q '192.0.2.7'"
 
 echo "== Virenscan aus (antivirus.enabled: false)"
-sut "sed -i 's/^antivirus: {enabled: true}/antivirus: {enabled: false}/' /root/havora.yaml"
+sut "sed -i 's/^antivirus: {enabled: true}/antivirus: {enabled: false}/' /var/lib/havora/havora.yaml"
 check "havora validate: Hinweis cloud/antivirus (info), keine WARNUNG zu cloud" sh -c "ssh $ssh_opts root@$ip 'havora validate' 2>&1 | tee /dev/stderr | grep -q '^HINWEIS cloud/antivirus' && ! ssh $ssh_opts root@$ip 'havora validate' 2>&1 | grep -q 'WARNUNG cloud'"
 check "havora apply (Virenscan aus)" sut "havora apply"
 check "Container havora-cloud-antivirus entfernt, OpenCloud ohne virusscan" sut "! systemctl --user -M hv-cloud@ is-active -q havora-cloud-antivirus.service && ! test -e /etc/containers/systemd/users/\$(id -u hv-cloud)/havora-cloud-antivirus.container && ! grep -q POSTPROCESSING_STEPS /srv/hv/cloud/opencloud.env"
@@ -162,7 +162,7 @@ check "Dateien hoch- und herunterladen (WebDAV, ohne Virenscan)" ext files e2e-b
 check "Idempotenz: apply -n leer (Virenscan aus)" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
 
 echo "== Virenscan wieder an"
-sut "sed -i 's/^antivirus: {enabled: false}/antivirus: {enabled: true}/' /root/havora.yaml"
+sut "sed -i 's/^antivirus: {enabled: false}/antivirus: {enabled: true}/' /var/lib/havora/havora.yaml"
 check "havora apply (Virenscan an)" sut "havora apply"
 check "OpenCloud, Collabora und Virenscan healthy" healthy cloud "opencloud collabora antivirus"
 check "EICAR gelöscht, saubere Datei geht durch (wieder an)" ext virus e2e-bert on
