@@ -1,0 +1,77 @@
+{%- set cloud = config.cloud -%}
+{%- set limits = config.antivirus.get('limits', {}) -%}
+{%- set scan_mb = limits.get('max_file_size_mb', 100) -%}
+# Virenscan der Dateiablage: Dienst antivirus von OpenCloud als eigener
+# Prozess. Er bekommt jeden Upload aus der Nachbearbeitung (NATS), lädt ihn
+# vom Datenserver von OpenCloud und schickt ihn an clamd von
+# havora-antivirus (Socket /run/havora-antivirus, Gruppe hv-av-scan). Bis
+# zum Ergebnis bleibt der Upload in Bearbeitung und lässt sich nicht
+# herunterladen. Eigener Container statt im Prozess von OpenCloud: Erreicht
+# der Dienst clamd beim Start nicht, beendet er sich (os.Exit); im Prozess
+# von OpenCloud fiele damit die ganze Dateiablage aus.
+[Unit]
+Description=Havora: Virenscan der Dateiablage (OpenCloud antivirus, clamd)
+# Netz von havora-cloud-opencloud (NATS auf 127.0.0.1:9233, Datenserver):
+# Quadlet setzt dafür Requires= und After=. Endet mit OpenCloud, startet
+# mit ihm wieder (Wants= dort)
+BindsTo=havora-cloud-opencloud.service
+
+[Container]
+Image={{ cloud.enterprise.image if cloud.edition == 'enterprise' else 'registry.havora-it.de/havora-cloud/opencloud:7.2' }}
+ContainerName=havora-cloud-antivirus
+Network=havora-cloud-opencloud.container
+# Wie OpenCloud als root im Container (= hv-cloud auf dem Host, ohne
+# Capabilities). Zusatzgruppen behalten (hv-av-scan), sonst kommt der
+# Container nicht durch /run/havora-antivirus (0750); den Pfad löst Podman
+# als hv-cloud auf
+User=0:0
+PodmanArgs=--group-add=keep-groups
+Volume=/run/havora-antivirus:/run/clamav
+# Gemeinsame Konfiguration von OpenCloud (liest jeder Dienst beim Start)
+Volume=%h/config:/etc/opencloud:ro
+Environment=TZ={{ config.customer.timezone }}
+Environment=OC_LOG_PRETTY=false
+Environment=OC_LOG_COLOR=false
+# Jeder Scan mit Datei, Nutzer und Ergebnis im Journal (Nachweis bei Funden)
+Environment=ANTIVIRUS_LOG_LEVEL=info
+Environment=ANTIVIRUS_SCANNER_TYPE=clamav
+Environment=ANTIVIRUS_CLAMAV_SOCKET=/run/clamav/clamd.sock
+Environment=ANTIVIRUS_INFECTED_FILE_HANDLING={{ cloud.get('antivirus', {}).get('infected_files', 'delete') }}
+# Größere Dateien: nur die ersten {{ scan_mb }} MB prüfen (partial), nicht
+# ganz überspringen (skip). clamd weist längere Datenströme ab
+# (StreamMaxLength {{ scan_mb }}M aus antivirus.limits.max_file_size_mb).
+# MB sind bei OpenCloud 10^6 Byte, M bei clamd 2^20: Jeder Scan bleibt
+# knapp unter der Grenze von clamd
+Environment=ANTIVIRUS_MAX_SCAN_SIZE={{ scan_mb }}MB
+Environment=ANTIVIRUS_MAX_SCAN_SIZE_MODE=partial
+# Gleichzeitige Scans; clamd teilt sich seine Threads mit havora-mail
+Environment=ANTIVIRUS_WORKERS=2
+# Bereitschaft (/readyz: NATS und clamd) für Healthcheck und havora status,
+# auf dem Host nur 127.0.0.1:9277 (PublishPort bei havora-cloud-opencloud)
+Environment=ANTIVIRUS_DEBUG_ADDR=0.0.0.0:9277
+Entrypoint=/bin/sh
+Exec=-c "exec opencloud antivirus server"
+ReadOnly=true
+Tmpfs=/tmp:mode=1777
+NoNewPrivileges=true
+DropCapability=all
+LogDriver=journald
+LogOpt=tag=opencloud-antivirus
+HealthCmd=curl -fsS -o /dev/null http://127.0.0.1:9277/readyz
+HealthInterval=30s
+HealthTimeout=10s
+HealthStartPeriod=60s
+HealthRetries=3
+Notify=healthy
+HealthOnFailure=kill
+AutoUpdate=registry
+
+[Service]
+Restart=on-failure
+RestartSec=10s
+TimeoutStartSec=300
+MemoryHigh=192M
+MemoryMax=256M
+
+[Install]
+WantedBy=default.target

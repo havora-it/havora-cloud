@@ -1,5 +1,6 @@
 {%- set cloud = config.cloud -%}
 {%- set office = cloud.office.get('edition') in ['code', 'business'] -%}
+{%- set antivirus = config.antivirus is defined and config.antivirus.get('enabled', true) -%}
 # Dateiablage OpenCloud. Nur auf 127.0.0.1:9200 für havora-proxy
 # (cloud.<domain>). Einstellungen in %h/opencloud.env (0600), Secrets der
 # Dienste in %h/config/opencloud.yaml (opencloud init beim ersten Start).
@@ -9,6 +10,11 @@ After=network-online.target{% if office %} havora-cloud-collabora.service{% endi
 {%- if office %}
 # Der Dienst collaboration liest beim Start die WOPI-Discovery von Collabora
 Wants=havora-cloud-collabora.service
+{%- endif %}
+{%- if antivirus %}
+# Virenscan der Uploads im Netz dieses Containers; startet nach OpenCloud
+# und mit ihm neu (BindsTo dort)
+Wants=havora-cloud-antivirus.service
 {%- endif %}
 # Nur mit eingehängten Datasets cloud/data, cloud/state und cloud/cache
 ConditionPathIsMountPoint=%h/data
@@ -28,6 +34,11 @@ AddHost={{ hostname('cloud') }}:169.254.1.3
 AddHost={{ hostname('office') }}:169.254.1.3
 {%- endif %}
 PublishPort=127.0.0.1:9200:9200/tcp
+{%- if antivirus %}
+# Bereitschaft des Virenscans (NATS und clamd) für havora status; der
+# Container havora-cloud-antivirus teilt das Netz dieses Containers
+PublishPort=127.0.0.1:9277:9277/tcp
+{%- endif %}
 # Als root im Container (= hv-cloud auf dem Host, ohne Capabilities): So
 # gehören OpenCloud die Datasets von hv-cloud. UserNS=keep-id ginge auch,
 # kopiert aber beim ersten Start alle Schichten des Images (auf ZFS mehrere

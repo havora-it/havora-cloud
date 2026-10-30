@@ -183,6 +183,22 @@
               }
             }
           ]
+        },
+        "antivirus": {
+          "type": "object",
+          "additionalProperties": false,
+          "default": {},
+          "description": "Virenscan hochgeladener Dateien über clamd von havora-antivirus (Dienst antivirus von OpenCloud im Container havora-cloud-antivirus). Aktiv, sobald havora-antivirus läuft (antivirus.enabled nicht false), sonst aus. Neue Uploads bleiben bis zum Ergebnis in Bearbeitung und lassen sich so lange nicht herunterladen; ist clamd nicht erreichbar, bleiben sie es, bis er wieder antwortet (nie ungeprüft freigegeben). Bereits vorhandene Dateien prüft OpenCloud nicht nachträglich.",
+          "properties": {
+            "infected_files": {
+              "enum": [
+                "delete",
+                "abort"
+              ],
+              "default": "delete",
+              "description": "Umgang mit infizierten Uploads. delete (Standard): sofort löschen, der Nutzer bekommt eine Benachrichtigung, im Journal stehen Datei, Nutzer und Fund. abort: nicht freigeben, aber im Upload-Bereich von OpenCloud (cloud/state) aufheben, bis ein Admin sie per opencloud storage-users uploads … prüft und entfernt (Handarbeit, deshalb nicht Standard). continue (Datei trotz Fund freigeben) wird bewusst nicht angeboten."
+            }
+          }
         }
       },
       "allOf": [
