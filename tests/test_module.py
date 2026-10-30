@@ -1,0 +1,381 @@
+"""Modul cloud: Vertrag, Schema, Templates, Quadlets und Statusprüfung.
+
+Rendert wie havora-core (Jinja2, StrictUndefined, gleiche Globals und
+Filter), aber ohne dessen Paket: Die CI darf das private freehold-core nicht
+lesen. Gegen das echte havora-core rendert tests/render.py (lokal).
+"""
+import base64
+import configparser
+import copy
+import importlib.machinery
+import importlib.util
+import ipaddress
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import jinja2
+import jsonschema
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+MODULE = ROOT / "module"
+META = yaml.safe_load((MODULE / "module.yaml").read_text())
+SCHEMA = json.loads((MODULE / "schema.json").read_text())
+FACTS = {"service_ip": "10.91.0.185", "wireguard_ip": "10.77.0.1"}
+SMTP = {"host": "smtp.example.net", "encryption": "starttls", "username": "sso@muster.de",
+        "password": "secret:smtp_password", "sender": "Anmeldung <sso@muster.de>"}
+CONFIG = {
+    "customer": {"id": "muster", "name": "Muster & Söhne", "timezone": "Europe/Berlin"},
+    "domain": {"primary": "muster.de", "hostnames": {}},
+    "access": {"wireguard": {"address": "10.77.0.1/24"}, "internal_networks": ["192.168.10.0/24"]},
+    "identity": {"authelia": {"smtp": SMTP}},
+    "proxy": {},
+    "crowdsec": {},
+    "cloud": {"edition": "community", "admin_groups": ["Domain Admins"], "space_admin_groups": [],
+              "user_groups": ["Domain Users"], "language": "de", "log_level": "warn",
+              "office": {"edition": "code"}},
+}
+RULES = ("Notify=healthy", "HealthOnFailure=kill", "Restart=on-failure", "RestartSec=10s", "MemoryHigh=",
+         "MemoryMax=", "HealthCmd=", "LogDriver=journald")
+QUADLETS = ["havora-cloud-collabora.container", "havora-cloud-opencloud.container"]
+
+
+def env(directory, config):
+    def hostname(name):
+        return f"{config['domain']['hostnames'].get(name, name)}.{config['domain']['primary']}"
+
+    e = jinja2.Environment(loader=jinja2.FileSystemLoader(str(directory)), undefined=jinja2.StrictUndefined,
+                           keep_trailing_newline=True, autoescape=False)
+    e.filters["ip"] = lambda v: str(ipaddress.ip_interface(v).ip)
+    e.filters["network"] = lambda v: str(ipaddress.ip_interface(v).network)
+    e.filters["b64encode"] = lambda v: base64.b64encode(str(v).encode()).decode()
+    e.globals.update(config=config, facts=FACTS, module=META, home="/srv/hv/cloud", hostname=hostname,
+                     secret=lambda name: f"geheim-{name}", oidc_clients=[])
+    return e
+
+
+def render(name, config=None, quadlet=False):
+    return env(MODULE / ("quadlet" if quadlet else "templates"), config or CONFIG).get_template(name).render()
+
+
+def condition(text, config):
+    return bool(env(MODULE, config).compile_expression(text)())
+
+
+def configured(office=None, **cloud):
+    config = copy.deepcopy(CONFIG)
+    config["cloud"].update(cloud)
+    if office is not None:
+        config["cloud"]["office"] = office
+    return config
+
+
+def environment(name="opencloud.env.j2", config=None):
+    """Env-Datei als dict; prüft das Format von podman --env-file."""
+    values = {}
+    for line in render(name, config).splitlines():
+        if not line or line.startswith("#"):
+            continue
+        key, sep, value = line.partition("=")
+        assert sep and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", key), line
+        assert key not in values, f"{key} doppelt"
+        assert value == value.strip() and not value.startswith(('"', "'")), line
+        values[key] = value
+    return values
+
+
+def quadlet(name, config=None):
+    text = render(name, config, quadlet=True)
+    parser = configparser.ConfigParser(strict=False, interpolation=None)
+    parser.optionxform = str
+    parser.read_string(text)
+    return parser, text
+
+
+def test_module_contract():
+    assert META["name"] == "cloud" and META["package"] == "havora-cloud" and META["tier"] == "optional"
+    assert META["user"] == "hv-cloud"
+    assert META["requires"] == ["host", "identity", "proxy"]
+    assert META["hostnames"] == ["cloud", "office"]
+    datasets = {d["name"]: d.get("properties", {}) for d in META["datasets"]}
+    assert datasets == {"cloud": {}, "cloud/data": {"recordsize": "1M"}, "cloud/state": {"recordsize": "16K"},
+                        "cloud/cache": {"com.sun:auto-snapshot": "false", "bashclub:zsync": "false"}}
+    assert META["healthchecks"] == ["havora-cloud-opencloud", "havora-cloud-collabora"]
+    assert "secrets" not in META
+    assert {e["template"] for e in META["files"]} == {p.name for p in (MODULE / "templates").iterdir()}
+    assert [q["file"] for q in META["quadlets"]] == QUADLETS
+    assert {p.name for p in (MODULE / "quadlet").iterdir()} == set(QUADLETS)
+    assert META["status_checks"] == [{"run": "bin/status"}]
+
+
+def test_module_yaml_against_core_schema_shape():
+    allowed = {"name", "package", "tier", "user", "subids", "datasets", "requires", "publish", "hostnames",
+               "oidc_clients", "databases", "secrets", "healthchecks", "notices", "checks", "status_checks",
+               "files", "quadlets", "enable"}
+    assert set(META) <= allowed
+    for notice in META["notices"]:
+        assert set(notice) <= {"when", "path", "message", "level"} and re.fullmatch(r"[a-z0-9_/-]+", notice["path"])
+    for entry in META["files"]:
+        assert set(entry) <= {"template", "dest", "mode", "owner", "when", "reload", "check", "daemon_reload",
+                              "restart"}
+
+
+def test_oidc_clients_public():
+    clients = {c["id"]: c for c in META["oidc_clients"]}
+    assert set(clients) == {"opencloud-web", "opencloud-desktop", "opencloud-android", "opencloud-ios"}
+    for c in clients.values():
+        assert c["public"] is True and re.fullmatch(r"[a-z0-9-]+", c["id"])
+        assert c["scopes"] == ["openid", "profile", "email", "groups", "offline_access"]
+    uris = [env(MODULE, CONFIG).from_string(u).render() for u in clients["opencloud-web"]["redirect_uris"]]
+    assert uris == ["https://cloud.muster.de/", "https://cloud.muster.de/oidc-callback.html",
+                    "https://cloud.muster.de/oidc-silent-redirect.html"]
+    assert clients["opencloud-desktop"]["redirect_uris"] == ["http://127.0.0.1", "http://localhost"]
+    assert clients["opencloud-ios"]["redirect_uris"] == ["oc://ios.opencloud.eu"]
+
+
+def test_environment_oidc_and_roles():
+    e = environment()
+    assert e["OC_URL"] == "https://cloud.muster.de" and e["OC_OIDC_ISSUER"] == "https://sso.muster.de"
+    assert e["OC_EXCLUDE_RUN_SERVICES"] == "idp" and e["OC_ADMIN_USER_ID"] == ""
+    assert e["PROXY_ENABLE_BASIC_AUTH"] == "false" and e["PROXY_AUTOPROVISION_ACCOUNTS"] == "true"
+    assert e["PROXY_ROLE_ASSIGNMENT_DRIVER"] == "oidc" and e["PROXY_ROLE_ASSIGNMENT_OIDC_CLAIM"] == "groups"
+    assert e["PROXY_OIDC_ACCESS_TOKEN_VERIFY_METHOD"] == "none" and e["PROXY_TLS"] == "false"
+    assert e["WEB_OIDC_CLIENT_ID"] == "opencloud-web" and "groups" in e["WEB_OIDC_SCOPE"].split()
+    for app in ("DESKTOP", "ANDROID", "IOS"):
+        assert e[f"WEBFINGER_{app}_OIDC_CLIENT_ID"] == f"opencloud-{app.lower()}"
+        assert e[f"WEBFINGER_{app}_OIDC_CLIENT_SCOPES"] == "openid,profile,email,groups,offline_access"
+    assert e["STORAGE_USERS_POSIX_ROOT"] == "/data" and e["THUMBNAILS_FILESYSTEMSTORAGE_ROOT"] == "/cache/thumbnails"
+    assert e["FRONTEND_CHECK_FOR_UPDATES"] == "false" and e["OC_DEFAULT_LANGUAGE"] == "de"
+    assert e["OC_SHARING_PUBLIC_SHARE_MUST_HAVE_PASSWORD"] == "true"
+
+
+def test_environment_collabora():
+    e = environment()
+    assert e["OC_ADD_RUN_SERVICES"] == "collaboration"
+    assert e["COLLABORATION_APP_ADDR"] == "https://office.muster.de"
+    assert e["COLLABORATION_WOPI_SRC"] == "https://cloud.muster.de"
+    assert e["COLLABORATION_APP_INSECURE"] == "false"
+    for edition in ("off", None):
+        office = {"edition": edition} if edition else {}
+        e = environment(config=configured(office=office))
+        assert not any(k.startswith("COLLABORATION_") for k in e) and "OC_ADD_RUN_SERVICES" not in e
+
+
+def test_environment_hostnames_override():
+    config = copy.deepcopy(CONFIG)
+    config["domain"]["hostnames"] = {"cloud": "dateien", "office": "buero", "sso": "login"}
+    e = environment(config=config)
+    assert e["OC_URL"] == "https://dateien.muster.de" and e["OC_OIDC_ISSUER"] == "https://login.muster.de"
+    assert e["COLLABORATION_APP_ADDR"] == "https://buero.muster.de"
+    c = environment("collabora.env.j2", config)
+    assert c["aliasgroup1"] == "https://dateien.muster.de:443" and c["server_name"] == "buero.muster.de"
+
+
+def test_smtp_inherited_and_own():
+    e = environment()
+    assert e["NOTIFICATIONS_SMTP_HOST"] == "smtp.example.net" and e["NOTIFICATIONS_SMTP_PORT"] == "587"
+    assert e["NOTIFICATIONS_SMTP_SENDER"] == "Dateiablage <sso@muster.de>"
+    assert e["NOTIFICATIONS_SMTP_ENCRYPTION"] == "starttls" and e["NOTIFICATIONS_SMTP_PASSWORD"] == "geheim-smtp_password"
+    own = {"host": "relay.example.net", "encryption": "tls", "sender": "Dateien <cloud@muster.de>"}
+    e = environment(config=configured(smtp=own))
+    assert e["NOTIFICATIONS_SMTP_ENCRYPTION"] == "ssltls" and e["NOTIFICATIONS_SMTP_PORT"] == "465"
+    assert e["NOTIFICATIONS_SMTP_SENDER"] == "Dateien <cloud@muster.de>"
+    assert e["NOTIFICATIONS_SMTP_AUTHENTICATION"] == "none" and "NOTIFICATIONS_SMTP_PASSWORD" not in e
+    config = copy.deepcopy(CONFIG)
+    del config["identity"]["authelia"]["smtp"]
+    assert not any(k.startswith("NOTIFICATIONS_SMTP") for k in environment(config=config))
+    with pytest.raises(jinja2.UndefinedError):
+        environment(config=configured(smtp=dict(own, username="a\nPROXY_ENABLE_BASIC_AUTH=true")))
+
+
+def test_role_mapping():
+    config = configured(admin_groups=["Domain Admins", "IT"], space_admin_groups=["Projektleitung"],
+                        user_groups=["Domain Users", 'Büro "Nord"'])
+    roles = yaml.safe_load(render("opencloud-proxy.yaml.j2", config))["role_assignment"]
+    assert roles["driver"] == "oidc" and roles["oidc_role_mapper"]["role_claim"] == "groups"
+    assert roles["oidc_role_mapper"]["role_mapping"] == [
+        {"role_name": "admin", "claim_value": "Domain Admins"}, {"role_name": "admin", "claim_value": "IT"},
+        {"role_name": "spaceadmin", "claim_value": "Projektleitung"},
+        {"role_name": "user", "claim_value": "Domain Users"}, {"role_name": "user", "claim_value": 'Büro "Nord"'}]
+
+
+def test_csp():
+    csp = yaml.safe_load(render("csp.yaml.j2"))["directives"]
+    assert csp["frame-src"] == ["'self'", "blob:", "https://sso.muster.de/", "https://office.muster.de/"]
+    assert csp["connect-src"] == ["'self'", "blob:", "https://sso.muster.de/"]
+    assert csp["default-src"] == ["'none'"]
+    text = json.dumps(csp)
+    assert "githubusercontent" not in text and "openstreetmap" not in text and "diagrams.net" not in text
+    off = yaml.safe_load(render("csp.yaml.j2", configured(office={"edition": "off"})))["directives"]
+    assert "https://office.muster.de/" not in off["frame-src"] + off["img-src"]
+
+
+def test_collabora_environment():
+    c = environment("collabora.env.j2")
+    assert c["aliasgroup1"] == "https://cloud.muster.de:443" and c["server_name"] == "office.muster.de"
+    params = c["extra_params"].split(" ")
+    for p in ("--o:ssl.enable=false", "--o:ssl.termination=true", "--o:admin_console.enable=false",
+              "--o:fetch_update_check=0", "--o:welcome.enable=false", "--o:net.frame_ancestors=cloud.muster.de"):
+        assert p in params, p
+    assert [p for p in params if p.startswith("--o:net.lok_allow")] == [
+        f"--o:net.lok_allow.host[{i}]=cloud.muster.de" for i in range(6)]
+    post = [p.split("=", 1)[1] for p in params if p.startswith("--o:net.post_allow")]
+    assert set(post) == {"127.0.0.1/32", "::1/128"} and len(post) == 5
+
+
+def test_proxy_route():
+    route = render("proxy.caddy.j2")
+    assert route.startswith("# Von havora verwaltet")
+    assert "cloud.muster.de {\n\timport havora-public\n\treverse_proxy 127.0.0.1:9200\n}" in route
+    assert "office.muster.de {\n\timport havora-public\n" in route and "reverse_proxy 127.0.0.1:9980" in route
+    assert "/cool/adminws*" in route and "/cool/convert-to*" in route and "path_regexp ^/browser/[^/]+/admin/" in route
+    assert route.count("{") == route.count("}")
+    off = render("proxy.caddy.j2", configured(office={}))
+    assert "office.muster.de" not in off and "cloud.muster.de" in off
+
+
+@pytest.mark.parametrize("name", QUADLETS)
+def test_quadlet_rules(name):
+    q, text = quadlet(name)
+    c, s = q["Container"], q["Service"]
+    for rule in RULES:
+        assert rule in text, f"{rule} fehlt in {name}"
+    assert c["ContainerName"] == name.removesuffix(".container")
+    assert re.fullmatch(r"registry\.havora-it\.de/havora-cloud/[a-z]+:\d+\.\d+", c["Image"])
+    assert c["AutoUpdate"] == "registry" and c["ReadOnly"] == "true" and c["NoNewPrivileges"] == "true"
+    assert c["DropCapability"] == "all" and s["RestartSec"] == "10s"
+    assert "geheim-" not in text
+    ports = re.findall(r"^PublishPort=(.*)$", text, re.MULTILINE)
+    assert len(ports) == 1 and ports[0].startswith("127.0.0.1:")
+    loopback = "198.18.0.3" if "collabora" in name else "169.254.1.3"
+    assert f"Network=pasta:--map-host-loopback,{loopback}\n" in text
+    assert re.findall(r"^AddHost=\S+:(\S+)$", text, re.MULTILINE) and \
+        set(re.findall(r"^AddHost=\S+:(\S+)$", text, re.MULTILINE)) == {loopback}
+    assert "Volume=/etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro" in text
+
+
+def test_quadlet_opencloud():
+    q, text = quadlet("havora-cloud-opencloud.container")
+    c = q["Container"]
+    assert c["Image"] == "registry.havora-it.de/havora-cloud/opencloud:7.2"
+    assert c["User"] == "0:0" and "UserNS" not in c and c["PublishPort"] == "127.0.0.1:9200:9200/tcp"
+    for host in ("sso", "cloud", "office"):
+        assert f"AddHost={host}.muster.de:169.254.1.3\n" in text
+    for v in ("%h/config:/etc/opencloud", "%h/state:/var/lib/opencloud", "%h/data:/data", "%h/cache:/cache"):
+        assert f"Volume={v}\n" in text
+    assert "opencloud init --insecure no >/dev/null" in c["Exec"]
+    assert "Wants=havora-cloud-collabora.service" in text
+    _, off = quadlet("havora-cloud-opencloud.container", configured(office={"edition": "off"}))
+    assert "AddHost=office" not in off and "collabora" not in off.lower().split("[container]")[0].split("description")[1]
+
+
+def test_quadlet_collabora():
+    q, text = quadlet("havora-cloud-collabora.container")
+    c = q["Container"]
+    assert c["Image"] == "registry.havora-it.de/havora-cloud/collabora:26.04"
+    assert "UserNS" not in c and "User" not in c and c["PublishPort"] == "127.0.0.1:9980:9980/tcp"
+    assert c["AddCapability"] == "SYS_CHROOT" and "SYS_ADMIN" not in text
+    assert json.loads(c["HealthCmd"]) == ["/usr/bin/coolwsd", "--probe", "--use-env-vars"]
+    assert "openssl genrsa -traditional" in q["Service"]["ExecStartPre"]
+
+
+def test_editions_vendor_images_and_auth():
+    config = configured(edition="enterprise",
+                        enterprise={"image": "registry.opencloud.example/oc/opencloud-ee:7.2",
+                                    "registry": {"username": "kunde", "password": "secret:oc_registry"}},
+                        office={"edition": "business",
+                                "business": {"image": "ghcr.example/collabora/online:25.04"}})
+    assert quadlet("havora-cloud-opencloud.container", config)[0]["Container"]["Image"] == \
+        "registry.opencloud.example/oc/opencloud-ee:7.2"
+    assert quadlet("havora-cloud-collabora.container", config)[0]["Container"]["Image"] == \
+        "ghcr.example/collabora/online:25.04"
+    auth = json.loads(render("auth.json.j2", config))
+    assert auth == {"auths": {"registry.opencloud.example": {
+        "auth": base64.b64encode(b"kunde:geheim-oc_registry").decode()}}}
+    files = {e["template"]: e for e in META["files"]}
+    assert condition(files["auth.json.j2"]["when"], config)
+    assert not condition(files["auth.json.j2"]["when"], CONFIG)
+    assert files["auth.json.j2"]["mode"] == "0600" and files["auth.json.j2"]["owner"] == "hv-cloud"
+
+
+def test_office_conditions_and_notices():
+    files = {e["template"]: e for e in META["files"]}
+    quad = {q["file"]: q for q in META["quadlets"]}
+    notices = {n["path"]: n for n in META["notices"]}
+    undecided = configured(office={})
+    for edition, on in (("code", True), ("business", True), ("off", False), (None, False)):
+        config = configured(office={"edition": edition} if edition else {})
+        assert condition(files["collabora.env.j2"]["when"], config) is on
+        assert condition(quad["havora-cloud-collabora.container"]["when"], config) is on
+    assert condition(notices["cloud/office/edition"]["when"], undecided)
+    assert not condition(notices["cloud/office/edition"]["when"], CONFIG)
+    assert notices["cloud/office/edition"]["level"] == "info"
+    assert not condition(notices["cloud/edition"]["when"], CONFIG)
+    assert condition(notices["cloud/edition"]["when"], configured(office={"edition": "business"}))
+
+
+def test_secret_files_private():
+    files = {e["template"]: e for e in META["files"]}
+    for name in ("opencloud.env.j2", "collabora.env.j2", "auth.json.j2"):
+        assert files[name]["mode"] == "0600" and files[name]["owner"] == "hv-cloud", name
+    assert files["proxy.caddy.j2"]["dest"] == "/etc/havora/proxy.d/cloud.caddy"
+    assert files["proxy.caddy.j2"]["check"] == ["/usr/sbin/havora-proxy", "check"]
+
+
+def test_schema():
+    jsonschema.Draft202012Validator.check_schema(SCHEMA)
+    root = {"$defs": SCHEMA["$defs"], **SCHEMA["properties"]["cloud"]}
+    validator = jsonschema.Draft202012Validator(root)
+    good = [{}, {"office": {"edition": "code"}}, {"admin_groups": ["IT"], "user_groups": ["Cloud"]},
+            {"edition": "enterprise", "enterprise": {"image": "reg.example/oc/ee:7.2",
+                                                     "registry": {"username": "u", "password": "secret:x"}}},
+            {"office": {"edition": "business", "business": {"image": "reg.example/co/online:25.04"}}}]
+    for g in good:
+        assert not list(validator.iter_errors(g)), g
+    bad = [{"edition": "enterprise"}, {"office": {"edition": "business"}}, {"office": {"edition": "ja"}},
+           {"admin_groups": []}, {"user_groups": ["a\nb"]},
+           {"edition": "enterprise", "enterprise": {"image": "reg.example/oc/ee:latest"}},
+           {"edition": "enterprise", "enterprise": {"image": "reg.example/oc/ee"}},
+           {"enterprise": {"image": "reg.example/oc/ee:7.2", "registry": {"username": "u", "password": "klar"}}},
+           {"quota": 5}]
+    for b in bad:
+        assert list(validator.iter_errors(b)), b
+
+
+def load_status():
+    loader = importlib.machinery.SourceFileLoader("cloud_status", str(MODULE / "bin" / "status"))
+    spec = importlib.util.spec_from_loader("cloud_status", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def test_status_env_and_undecided(tmp_path):
+    (tmp_path / "status.env").write_text(render("status.env.j2", configured(office={})))
+    out = subprocess.run([sys.executable, str(MODULE / "bin" / "status")], capture_output=True, text=True,
+                         env={"HAVORA_HOME": str(tmp_path)}, timeout=60)
+    assert out.returncode == 0
+    lines = out.stdout.splitlines()
+    # Ohne laufende Dienste: Dateiablage CRIT, Office WARN (keine Entscheidung)
+    assert re.fullmatch(r'2 "Dateiablage" - nicht erreichbar: .*', lines[0])
+    assert lines[1].startswith('1 "Office" - Kunde hat nicht entschieden')
+    status = load_status()
+    status.HOME = tmp_path
+    assert status.settings()["CLOUD_HOST"] == "cloud.muster.de"
+
+
+def test_status_without_env(tmp_path):
+    out = subprocess.run([sys.executable, str(MODULE / "bin" / "status")], capture_output=True, text=True,
+                         env={"HAVORA_HOME": str(tmp_path)}, timeout=60)
+    assert out.returncode == 0 and out.stdout.startswith('3 "Dateiablage" -')
+
+
+def test_package_install_paths():
+    install = (ROOT / "debian" / "havora-cloud.install").read_text().split()
+    assert install == ["module/*", "usr/share/havora/modules/cloud"]
+    control = (ROOT / "debian" / "control").read_text()
+    assert "havora-core (>= 0.10.1)" in control and "openssl" in control
