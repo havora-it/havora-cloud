@@ -26,7 +26,7 @@ done
 DEBIAN_FRONTEND=noninteractive apt-get install -qq -y /tmp/havora-core.deb /tmp/havora-host.deb /tmp/podman.deb >/dev/null
 DEBIAN_FRONTEND=noninteractive apt-get install -qq -y ../havora-cloud_*.deb >/dev/null
 for f in module.yaml schema.json bin/status quadlet/havora-cloud-opencloud.container \
-	quadlet/havora-cloud-collabora.container templates/opencloud.env.j2 templates/opencloud-proxy.yaml.j2 \
+	quadlet/havora-cloud-collabora.container quadlet/havora-cloud-antivirus.container templates/opencloud.env.j2 templates/opencloud-proxy.yaml.j2 \
 	templates/csp.yaml.j2 templates/collabora.env.j2 templates/auth.json.j2 templates/status.env.j2 \
 	templates/proxy.caddy.j2; do
 	test -f "/usr/share/havora/modules/cloud/$f"

@@ -11,7 +11,7 @@ Rules-Requires-Root: no
 
 Package: havora-cloud
 Architecture: all
-Depends: havora-core (>= 0.10.1), havora-host (>= 0.5.0), podman, openssl, python3, ${misc:Depends}
+Depends: havora-core (>= 0.10.2), havora-host (>= 0.5.0), podman, openssl, python3, ${misc:Depends}
 Description: Havora Workspace – Dateiablage (OpenCloud) und Office (Collabora Online)
  Dateiablage auf Basis von OpenCloud und Office im Browser auf Basis von
  Collabora Online, rootless in den Containern des Dienstnutzers hv-cloud
@@ -19,5 +19,6 @@ Description: Havora Workspace – Dateiablage (OpenCloud) und Office (Collabora 
  .
  Modul cloud für havora: Anmeldung nur per SSO über Authelia
  (havora-identity, 2FA Pflicht), Konten und Rollen aus den AD-Gruppen,
- Dokumente per WOPI nur aus der Dateiablage, Community-Fassungen als
- Standard, Bezahlfassungen mit Image und Zugang des Kunden.
+ Dokumente per WOPI nur aus der Dateiablage, Virenscan der Uploads über
+ havora-antivirus (clamd), Community-Fassungen als Standard,
+ Bezahlfassungen mit Image und Zugang des Kunden.

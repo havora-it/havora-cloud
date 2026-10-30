@@ -3,12 +3,13 @@
 # shellcheck disable=SC2029,SC2086
 # E2E havora-cloud auf dem Proxmox der Sandbox (als root dort): frische VM
 # mit bashclub OS aus der ISO (16 GB RAM), Minimalausstattung (core, host,
-# firewall, crowdsec, identity, proxy) plus havora-cloud mit Collabora
-# CODE aus <eingabe>, havora apply, Container healthy, Anmeldung per SSO
-# mit TOTP als AD-Nutzer, Rollen aus AD-Gruppen, Dateien per WebDAV, docx
-# in Collabora bearbeiten und speichern, Collabora-Verwaltung gesperrt,
-# nmap von außen, Speicherverbrauch, Neustart mit Tang. Danach VM löschen
-# (--keep: behalten).
+# firewall, crowdsec, identity, proxy, antivirus) plus havora-cloud mit
+# Collabora CODE aus <eingabe>, havora apply, Container healthy, Anmeldung
+# per SSO mit TOTP als AD-Nutzer, Rollen aus AD-Gruppen, Dateien per
+# WebDAV, Virenscan der Uploads (EICAR gelöscht, saubere Datei geht durch;
+# antivirus aus und wieder an), docx in Collabora bearbeiten und speichern,
+# Collabora-Verwaltung gesperrt, nmap von außen, Speicherverbrauch,
+# Neustart mit Tang. Danach VM löschen (--keep: behalten).
 #
 # Aufruf: run-e2e.sh <eingabe> [--keep]
 # <eingabe>: aus tests/vm/eingabe.sh
@@ -63,7 +64,7 @@ for c in json.load(sys.stdin)["containers"]:
 }
 status_green() { sut "! /usr/lib/check_mk_agent/local/havora | grep -E '^[123] '"; }
 memory() {
-	sut "for u in opencloud collabora; do echo MESSUNG Speicher \$u: \$((\$(systemctl --user -M hv-cloud@ show -P MemoryCurrent havora-cloud-\$u.service) / 1048576)) MiB; done
+	sut "for u in opencloud collabora antivirus; do echo MESSUNG Speicher \$u: \$((\$(systemctl --user -M hv-cloud@ show -P MemoryCurrent havora-cloud-\$u.service 2>/dev/null || echo 0) / 1048576)) MiB; done
 		echo MESSUNG Speicher $1 gesamt: \$(LC_ALL=C free -m | awk '/^Mem:/ {print \$3 \" MiB belegt, \" \$7 \" MiB verfügbar von \" \$2}')
 		echo MESSUNG ARC $1: \$((\$(awk '/^size/ {print \$3}' /proc/spl/kstat/zfs/arcstats) / 1048576)) MiB
 		echo MESSUNG Container $1: \$(havora status --json | python3 -c 'import json,sys; print(len(json.load(sys.stdin)[\"containers\"]))')"
@@ -109,7 +110,8 @@ check "havora apply -n: Umgebungen ohne Inhalt, Quadlets, Route" sut "havora app
 sut "cat /tmp/plan.txt" >"$out-plan.txt" 2>&1
 check "havora apply" sut "havora apply"
 check "Idempotenz: apply -n leer" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
-check "OpenCloud und Collabora healthy (havora status --json)" healthy cloud "opencloud collabora"
+check "OpenCloud, Collabora und Virenscan healthy (havora status --json)" healthy cloud "opencloud collabora antivirus"
+check "hv-cloud in hv-av-scan, Virenscan im Netz von OpenCloud, Socket von havora-antivirus" sut "id -nG hv-cloud | grep -qw hv-av-scan && export XDG_RUNTIME_DIR=/run/user/\$(id -u hv-cloud); runuser -u hv-cloud -- env XDG_RUNTIME_DIR=\$XDG_RUNTIME_DIR podman inspect -f '{{.HostConfig.NetworkMode}} {{range .Mounts}}{{.Source}} {{end}}' havora-cloud-antivirus | tee /dev/stderr | grep -q '^container:.* /run/havora-antivirus ' && grep -qx POSTPROCESSING_STEPS=virusscan /srv/hv/cloud/opencloud.env"
 check "Samba, Authelia, SAMADCON healthy" healthy identity "samba authelia samadcon"
 check "Caddy healthy" healthy proxy caddy
 check "Zertifikat *.$domain von der ACME-CA" pc zertifikat
@@ -117,12 +119,15 @@ check "Zertifikat *.$domain von der ACME-CA" pc zertifikat
 # eine eigene CA beim Selfhosting), den die Container einbinden; OpenCloud
 # liest die WOPI-Discovery von Collabora erst danach
 check "Wurzel der Test-CA im Host, OpenCloud und Collabora neu gestartet" sut "cp /root/e2e-acme-root.pem /usr/local/share/ca-certificates/e2e-acme.crt && update-ca-certificates >/dev/null && systemctl --user -M hv-cloud@ restart havora-cloud-collabora.service havora-cloud-opencloud.service"
+# BindsTo: Der Virenscan endet mit OpenCloud und kommt mit ihm wieder (Wants)
+check "Virenscan nach dem Neustart von OpenCloud wieder aktiv" sut "timeout 300 sh -c 'until systemctl --user -M hv-cloud@ is-active -q havora-cloud-antivirus.service; do sleep 3; done'"
 check "Datasets cloud/data (1M), cloud/state (16K), cloud/cache (ohne Snapshot, ohne zsync)" sut "zfs get -H -o value recordsize rpool/hv/cloud/data | grep -qx 1M && zfs get -H -o value recordsize rpool/hv/cloud/state | grep -qx 16K && zfs get -H -o value com.sun:auto-snapshot,bashclub:zsync rpool/hv/cloud/cache | tr '\\n' ' ' | grep -qx 'false false ' && test \$(stat -c %U /srv/hv/cloud/data) = hv-cloud && test -s /srv/hv/cloud/config/opencloud.yaml"
-check "Ports 9200, 9980 nur auf 127.0.0.1" sut "ss -Htln | awk '{print \$4}' | grep -E ':(9200|9980)\$' | sort | tr '\\n' ' ' | grep -qx '127.0.0.1:9200 127.0.0.1:9980 '"
-check "Ports 9200, 9980 von außen zu" sut "! ip netns exec extern timeout 3 bash -c '</dev/tcp/192.0.2.1/9200' && ! ip netns exec extern timeout 3 bash -c '</dev/tcp/192.0.2.1/9980'"
-check "Container: read-only, Capabilities (OpenCloud keine, Collabora nur SYS_CHROOT), Speichergrenzen" sut "export XDG_RUNTIME_DIR=/run/user/\$(id -u hv-cloud); runuser -u hv-cloud -- env XDG_RUNTIME_DIR=\$XDG_RUNTIME_DIR podman inspect -f '{{.Name}} {{.HostConfig.ReadonlyRootfs}} {{.EffectiveCaps}}' havora-cloud-opencloud havora-cloud-collabora | tee /dev/stderr | tr '\\n' ';' | grep -qx 'havora-cloud-opencloud true \\[\\];havora-cloud-collabora true \\[CAP_SYS_CHROOT\\];' && test \$(systemctl --user -M hv-cloud@ show -P MemoryMax havora-cloud-opencloud.service) = 1610612736"
+check "Ports 9200, 9277, 9980 nur auf 127.0.0.1" sut "ss -Htln | awk '{print \$4}' | grep -E ':(9200|9277|9980)\$' | sort | tr '\\n' ' ' | grep -qx '127.0.0.1:9200 127.0.0.1:9277 127.0.0.1:9980 '"
+check "Ports 9200, 9277, 9980 von außen zu" sut "! ip netns exec extern timeout 3 bash -c '</dev/tcp/192.0.2.1/9200' && ! ip netns exec extern timeout 3 bash -c '</dev/tcp/192.0.2.1/9277' && ! ip netns exec extern timeout 3 bash -c '</dev/tcp/192.0.2.1/9980'"
+check "Container: read-only, Capabilities (OpenCloud und Virenscan keine, Collabora nur SYS_CHROOT), Speichergrenzen" sut "export XDG_RUNTIME_DIR=/run/user/\$(id -u hv-cloud); runuser -u hv-cloud -- env XDG_RUNTIME_DIR=\$XDG_RUNTIME_DIR podman inspect -f '{{.Name}} {{.HostConfig.ReadonlyRootfs}} {{.EffectiveCaps}}' havora-cloud-opencloud havora-cloud-collabora havora-cloud-antivirus | tee /dev/stderr | tr '\\n' ';' | grep -qx 'havora-cloud-opencloud true \\[\\];havora-cloud-collabora true \\[CAP_SYS_CHROOT\\];havora-cloud-antivirus true \\[\\];' && test \$(systemctl --user -M hv-cloud@ show -P MemoryMax havora-cloud-opencloud.service) = 1610612736 && test \$(systemctl --user -M hv-cloud@ show -P MemoryMax havora-cloud-antivirus.service) = 268435456"
 sut "systemd-run --unit=e2e-smtp-sink python3 /root/smtp-sink.py 10.77.0.1 1025 /root/smtp-sink" >/dev/null 2>&1
-check "Status ohne WARN/CRIT (Dateiablage, Office, WOPI)" status_green
+check "Status ohne WARN/CRIT (Dateiablage, Office, WOPI, Virenscan)" status_green
+check "Status: Virenscan Dateiablage aktiv" sut "/usr/lib/check_mk_agent/local/havora | grep -E '^0 .*Virenscan Dateiablage.* - Uploads werden über clamd'"
 sut "havora status" >"$out-status.txt" 2>&1
 sed 's/^/       /' "$out-status.txt"
 check "Speicher nach dem Start" memory "nach Start"
@@ -140,6 +145,29 @@ check "Rechte: Nicht-Admin ohne Admin-Rechte, Admin mit" ext rights
 check "Dateien hoch- und herunterladen (WebDAV)" ext files e2e-bert
 check "Client-Adresse im Log von Caddy (192.0.2.7)" sut "journalctl -q CONTAINER_NAME=havora-proxy-caddy --since -10min | grep -q '\"host\":\"cloud.$domain\".*' && journalctl -q CONTAINER_NAME=havora-proxy-caddy --since -10min | grep 'cloud.$domain' | grep -q '192.0.2.7'"
 
+echo "== Virenscan (havora-antivirus)"
+check "EICAR per WebDAV gelöscht, saubere Datei geht durch" ext virus e2e-bert on
+check "   Fund im Journal (opencloud-antivirus: infected, outcome delete)" sut "journalctl -q CONTAINER_NAME=havora-cloud-antivirus --since -10min | grep '\"infected\":true' | grep -q '\"outcome\":\"delete\"'"
+check "Keine Sperre für den normalen Nutzer (192.0.2.7) nach dem Virenscan" sut "! cscli decisions list -o raw | grep -q '192.0.2.7'"
+
+echo "== Virenscan aus (antivirus.enabled: false)"
+sut "sed -i 's/^antivirus: {enabled: true}/antivirus: {enabled: false}/' /var/lib/havora/havora.yaml"
+check "havora validate: Hinweis cloud/antivirus (info), keine WARNUNG zu cloud" sh -c "ssh $ssh_opts root@$ip 'havora validate' 2>&1 | tee /dev/stderr | grep -q '^HINWEIS cloud/antivirus' && ! ssh $ssh_opts root@$ip 'havora validate' 2>&1 | grep -q 'WARNUNG cloud'"
+check "havora apply (Virenscan aus)" sut "havora apply"
+check "Container havora-cloud-antivirus entfernt, OpenCloud ohne virusscan" sut "! systemctl --user -M hv-cloud@ is-active -q havora-cloud-antivirus.service && ! test -e /etc/containers/systemd/users/\$(id -u hv-cloud)/havora-cloud-antivirus.container && ! grep -q POSTPROCESSING_STEPS /srv/hv/cloud/opencloud.env"
+check "OpenCloud und Collabora healthy (ohne Virenscan)" healthy cloud "opencloud collabora"
+check "Status ohne WARN/CRIT, Virenscan Dateiablage aus (0)" sh -c "ssh $ssh_opts root@$ip '/usr/lib/check_mk_agent/local/havora' | tee /dev/stderr | grep -E '^0 .*Virenscan Dateiablage.* - aus: havora-antivirus nicht aktiv' && ! ssh $ssh_opts root@$ip '/usr/lib/check_mk_agent/local/havora' | grep -E '^[123] '"
+check "Dateiablage ohne Virenscan: Uploads sofort abrufbar" ext virus e2e-bert off
+check "Dateien hoch- und herunterladen (WebDAV, ohne Virenscan)" ext files e2e-bert
+check "Idempotenz: apply -n leer (Virenscan aus)" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
+
+echo "== Virenscan wieder an"
+sut "sed -i 's/^antivirus: {enabled: false}/antivirus: {enabled: true}/' /var/lib/havora/havora.yaml"
+check "havora apply (Virenscan an)" sut "havora apply"
+check "OpenCloud, Collabora und Virenscan healthy" healthy cloud "opencloud collabora antivirus"
+check "EICAR gelöscht, saubere Datei geht durch (wieder an)" ext virus e2e-bert on
+check "Idempotenz: apply -n leer (Virenscan an)" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
+
 echo "== Office (Collabora)"
 check "docx in Collabora öffnen, bearbeiten, speichern (WOPI, extern)" ext office e2e-bert
 check "Collabora: Verwaltung und REST von außen gesperrt" ext office-blocked
@@ -154,13 +182,14 @@ echo "== Neustart"
 sut "systemctl reboot" 2>/dev/null
 check "Testserver wieder erreichbar" wait_sut
 check "rpool/hv entsperrt (Tang)" sut "timeout 120 sh -c 'until test \$(zfs get -H -o value keystatus rpool/hv) = available; do sleep 3; done'"
-check "OpenCloud und Collabora nach Neustart aktiv" sut "timeout 600 sh -c 'until systemctl --user -M hv-cloud@ is-active -q havora-cloud-opencloud.service && systemctl --user -M hv-cloud@ is-active -q havora-cloud-collabora.service; do sleep 5; done'"
+check "OpenCloud, Collabora und Virenscan nach Neustart aktiv" sut "timeout 600 sh -c 'until systemctl --user -M hv-cloud@ is-active -q havora-cloud-opencloud.service && systemctl --user -M hv-cloud@ is-active -q havora-cloud-collabora.service && systemctl --user -M hv-cloud@ is-active -q havora-cloud-antivirus.service; do sleep 5; done'"
 check "Authelia und Caddy nach Neustart aktiv" sut "timeout 420 sh -c 'until systemctl --user -M hv-identity@ is-active -q havora-identity-authelia.service && systemctl --user -M hv-proxy@ is-active -q havora-proxy-caddy.service; do sleep 5; done'"
-check "OpenCloud und Collabora healthy" healthy cloud "opencloud collabora"
+check "OpenCloud, Collabora und Virenscan healthy" healthy cloud "opencloud collabora antivirus"
 check "Status nach Neustart ohne WARN/CRIT" sh -c "for i in \$(seq 12); do ssh $ssh_opts root@$ip \"! /usr/lib/check_mk_agent/local/havora | grep -E '^[123] '\" && exit 0; sleep 10; done; ssh $ssh_opts root@$ip /usr/lib/check_mk_agent/local/havora | grep -E '^[123] '; exit 1"
 check "apply -n nach Neustart leer" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
 # Namespace extern ist nach dem Neustart weg: vom Server selbst
 check "Anmeldung per SSO nach Neustart, Dateien erhalten, Office" sh -c "ssh $ssh_opts root@$ip 'cd /; CLOUD_ADDR=127.0.0.1 python3 /root/cloud-e2e.py login e2e-bert user && CLOUD_ADDR=127.0.0.1 python3 /root/cloud-e2e.py office e2e-bert'"
+check "EICAR gelöscht, saubere Datei geht durch (nach Neustart)" sh -c "ssh $ssh_opts root@$ip 'cd /; CLOUD_ADDR=127.0.0.1 python3 /root/cloud-e2e.py virus e2e-bert on'"
 check "Speicher nach Neustart" memory "nach Neustart"
 
 if [ "$keep" != --keep ]; then

@@ -1,3 +1,23 @@
+havora-cloud (0.2.0) unstable; urgency=medium
+
+  * Virenscan hochgeladener Dateien über havora-antivirus, nur solange es
+    aktiv ist (antivirus.enabled nicht false): Dienst antivirus von
+    OpenCloud im eigenen Container havora-cloud-antivirus (Netz von
+    havora-cloud-opencloud), clamd über den Socket
+    /run/havora-antivirus/clamd.sock, hv-cloud in der Gruppe hv-av-scan
+    (module.yaml: groups, havora-core >= 0.10.2). Nachbearbeitung
+    POSTPROCESSING_STEPS=virusscan: Uploads bleiben bis zum Ergebnis in
+    Bearbeitung, ohne erreichbaren clamd werden sie nie freigegeben.
+  * Infizierte Uploads werden gelöscht (cloud.antivirus.infected_files:
+    delete, Standard), wahlweise zurückgehalten (abort); continue gibt es
+    nicht. Geprüft werden die ersten antivirus.limits.max_file_size_mb MB
+    (in 10^6 Byte, unter StreamMaxLength von clamd), größere Dateien nur
+    bis dahin.
+  * havora status: „Virenscan Dateiablage“ (Bereitschaft NATS und clamd,
+    127.0.0.1:9277/readyz); ohne havora-antivirus nur ein Hinweis (info).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Fri, 30 Oct 2026 23:30:00 +0100
+
 havora-cloud (0.1.0) unstable; urgency=medium
 
   * Erste Fassung: Dateiablage auf Basis von OpenCloud 7.2 (Image

@@ -1,11 +1,14 @@
 #!/usr/bin/python3
-"""Dienste „Dateiablage“, „Office“ und „Office in der Dateiablage“ für havora status.
+"""Dienste „Dateiablage“, „Office“, „Office in der Dateiablage“ und
+„Virenscan Dateiablage“ für havora status.
 
 module.yaml: status_checks. Liest die Adressen aus $HAVORA_HOME/status.env
 und fragt nur lesend: OpenCloud direkt (127.0.0.1:9200/status.php) und
 über havora-proxy (https://cloud.<domain>/status.php), die WOPI-Discovery
-von Collabora direkt und über den Proxy, und ob OpenCloud Collabora als App
-anbietet (/app/list). Ausgabe im Format des Checkmk-Local-Checks ohne Präfix.
+von Collabora direkt und über den Proxy, ob OpenCloud Collabora als App
+anbietet (/app/list) und ob der Virenscan bereit ist (127.0.0.1:9277/readyz
+von havora-cloud-antivirus: NATS und clamd erreichbar). Ausgabe im Format
+des Checkmk-Local-Checks ohne Präfix.
 """
 import json
 import os
@@ -99,6 +102,17 @@ def wopi(s):
     return 0, "OpenCloud öffnet Dokumente in Collabora"
 
 
+def antivirus(s):
+    status, body = get(s["CLOUD_HOST"], "/readyz", port=9277)
+    if status != 200:
+        detail = " ".join(body.decode(errors="replace").split())[:200]
+        return 2, (f"Virenscan nicht bereit (HTTP {status}{': ' + detail if detail else ''}): clamd von "
+                   "havora-antivirus bzw. NATS nicht erreichbar, neue Uploads bleiben in Bearbeitung")
+    handling = {"delete": "werden gelöscht", "abort": "werden zurückgehalten (cloud.antivirus.infected_files: abort)"}
+    return 0, ("Uploads werden über clamd (havora-antivirus) geprüft, infizierte Dateien "
+               + handling.get(s.get("INFECTED_FILES", "delete"), s.get("INFECTED_FILES", "")))
+
+
 def main():
     try:
         s = settings()
@@ -115,6 +129,12 @@ def main():
     else:
         print('1 "Office" - Kunde hat nicht entschieden: Office im Browser bleibt aus, bis '
               'cloud.office.edition gesetzt ist (code, business oder off)')
+    if s.get("ANTIVIRUS") == "on":
+        check("Virenscan Dateiablage", lambda: antivirus(s))
+    else:
+        # Kein WARN: Die Entscheidung über den Virenscanner mahnt havora-antivirus an
+        print('0 "Virenscan Dateiablage" - aus: havora-antivirus nicht aktiv (fehlt bzw. antivirus.enabled: '
+              'false), Uploads werden nicht auf Schadsoftware geprüft')
     return 0
 
 

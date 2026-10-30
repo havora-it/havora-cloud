@@ -4,12 +4,20 @@
 # havora-cloud-collabora des Dienstnutzers hv-cloud, öffentlich unter
 # cloud.<domain> und office.<domain> über havora-proxy. Anmeldung nur per
 # SSO (OIDC über Authelia aus havora-identity, 2FA Pflicht), Konten und
-# Rollen aus dem AD über die Claims (Gruppen).
+# Rollen aus dem AD über die Claims (Gruppen). Uploads prüft der Dienst
+# antivirus von OpenCloud (Container havora-cloud-antivirus) mit clamd aus
+# havora-antivirus, solange dieses aktiv ist.
 name: cloud
 package: havora-cloud
 # Nicht in der Minimalausstattung (ADR 0024): havora module enable cloud
 tier: optional
 user: hv-cloud
+# Socket von clamd (/run/havora-antivirus, 0750 hv-antivirus:hv-av-scan) für
+# den Virenscan der Uploads; nur, wenn havora-antivirus aktiv ist (die
+# Gruppe legt sein Paket an)
+groups:
+  - name: hv-av-scan
+    when: "config.antivirus is defined and config.antivirus.get('enabled', true)"
 datasets:
   # Home: Konfiguration von OpenCloud (config/, Secrets aus opencloud init),
   # Proof-Key von Collabora, Umgebungen, Podman-Speicher (Images)
@@ -61,7 +69,7 @@ oidc_clients:
     public: true
     redirect_uris: ["oc://ios.opencloud.eu"]
     scopes: [openid, profile, email, groups, offline_access]
-healthchecks: [havora-cloud-opencloud, havora-cloud-collabora]
+healthchecks: [havora-cloud-opencloud, havora-cloud-collabora, havora-cloud-antivirus]
 notices:
   # Typ B (ADR 0024): Collabora CODE nur nach bewusster Wahl. Die WARN kommt
   # von havora status („Havora Office“, bin/status), hier nur ein Hinweis
@@ -83,8 +91,18 @@ notices:
       direkt vom Hersteller (cloud.enterprise.image bzw.
       cloud.office.business.image), nicht aus registry.havora-it.de, und ist
       nicht von Havora geprüft und signiert
+  # Ohne havora-antivirus nur ein Hinweis: Die Entscheidung über den
+  # Virenscanner mahnt havora-antivirus selbst an (genau eine WARN)
+  - when: "config.antivirus is not defined or not config.antivirus.get('enabled', true)"
+    path: cloud/antivirus
+    level: info
+    message: >-
+      kein Virenscan in der Dateiablage (havora-antivirus fehlt bzw.
+      antivirus.enabled: false): hochgeladene Dateien werden nicht auf
+      Schadsoftware geprüft. Mit antivirus.enabled: true prüft OpenCloud
+      neue Uploads über clamd
 status_checks:
-  # Dateiablage, Office und WOPI (bin/status)
+  # Dateiablage, Office, WOPI und Virenscan (bin/status)
   - run: bin/status
 files:
   # Einstellungen von OpenCloud als Umgebung (OIDC, Rollen, Speicherorte,
@@ -134,3 +152,7 @@ quadlets:
   - file: havora-cloud-collabora.container
     when: "config.cloud.office.get('edition') in ['code', 'business']"
   - file: havora-cloud-opencloud.container
+  # Virenscan der Uploads (OpenCloud antivirus im Netz von OpenCloud, clamd
+  # über den Socket von havora-antivirus)
+  - file: havora-cloud-antivirus.container
+    when: "config.antivirus is defined and config.antivirus.get('enabled', true)"
