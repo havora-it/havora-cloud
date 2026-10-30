@@ -4,12 +4,13 @@ Repo `freehold-cloud` (interner Codename, siehe `freehold-docs/architektur/repos
 
 Dateiablage und Office im Browser von Havora Workspace, Modul `cloud` für `havora` (optional: `havora module enable cloud`). Grundlage sind OpenCloud (Image `havora-cloud/opencloud`) und Collabora Online (Image `havora-cloud/collabora`, Collabora Online Development Edition), beide unverändert aus `freehold-images`. Prototyp nach ADR 0024 (Dateien und Office: OpenCloud + Collabora, jeweils Community- und Bezahlfassung). „OpenCloud“ und „Collabora Online“ sind Marken ihrer Hersteller; havora-cloud ist von keinem der beiden.
 
-Stand 0.1.0:
+Stand 0.2.0:
 - OpenCloud läuft rootless im Container `havora-cloud-opencloud`, Collabora in `havora-cloud-collabora`, beide beim Dienstnutzer `hv-cloud`, nur auf `127.0.0.1:9200` bzw. `127.0.0.1:9980`.
 - Öffentlich unter `cloud.<domain>` (Dateiablage) und `office.<domain>` (Collabora) über havora-proxy.
 - Anmeldung nur per SSO über Authelia (havora-identity, 2FA Pflicht). Kein lokales Konto, kein Admin-Konto in OpenCloud, keine Anmeldung mit Passwort (WebDAV nur mit Token).
 - Konten entstehen bei der ersten Anmeldung eines AD-Nutzers aus den Claims, Rollen kommen aus seinen AD-Gruppen.
 - Collabora öffnet Dokumente per WOPI nur aus der Dateiablage; Admin-Konsole aus, REST-Schnittstellen am Proxy gesperrt.
+- Neue Uploads prüft clamd von havora-antivirus, solange es aktiv ist (Container `havora-cloud-antivirus`); infizierte Dateien werden gelöscht.
 
 ## Was `havora apply` einrichtet
 
@@ -20,11 +21,12 @@ Stand 0.1.0:
 | Zustand ohne Dateien: Konten und Gruppen (internes Verzeichnis), Ereignisse (NATS), Metadaten-Speicher, Suchindex | `<pool>/hv/cloud/state` (recordsize 16K) → `/var/lib/opencloud` |
 | Vorschaubilder (Wegwerfdaten: ohne Update-Snapshots, `com.sun:auto-snapshot=false`, und ohne Replikation, `bashclub:zsync=false`) | `<pool>/hv/cloud/cache` → `/cache` |
 | Einstellungen als Umgebung (0600, enthält das SMTP-Passwort) | `/srv/hv/cloud/opencloud.env`, `/srv/hv/cloud/collabora.env` |
-| Quadlets | `/etc/containers/systemd/users/<UID>/havora-cloud-{opencloud,collabora}.container` |
+| Quadlets | `/etc/containers/systemd/users/<UID>/havora-cloud-{opencloud,collabora,antivirus}.container` |
+| `hv-cloud` in der Gruppe `hv-av-scan` (Socket von clamd; nur mit aktivem havora-antivirus, havora-core ≥ 0.10.2) | `/etc/group` |
 | Routen bei havora-proxy | `/etc/havora/proxy.d/cloud.caddy` |
 | Öffentliche OIDC-Clients `opencloud-web`, `-desktop`, `-android`, `-ios` (ohne Secret, PKCE; havora-core ≥ 0.10.1, havora-identity ≥ 0.7.0) | Konfiguration von havora-identity |
 | Anmeldung an der Registry des Herstellers (nur Bezahlfassungen) | `/srv/hv/cloud/.config/containers/auth.json` (0600) |
-| Dienste in `havora status`: „Dateiablage“, „Office“, „Office in der Dateiablage“ | `module/bin/status`, Adressen aus `/srv/hv/cloud/status.env` |
+| Dienste in `havora status`: „Dateiablage“, „Office“, „Office in der Dateiablage“, „Virenscan Dateiablage“ | `module/bin/status`, Adressen aus `/srv/hv/cloud/status.env` |
 
 Replikation (bashclub-zsync) und Update-Snapshots erfassen `cloud`, `cloud/data` und `cloud/state` mit; `havora snapshot` legt sie atomar zusammen an.
 
@@ -55,6 +57,8 @@ cloud:
   smtp: {...}                    # optional, wie vault.smtp; sonst identity.authelia.smtp
   office:
     edition: code                # code | business | off; ohne Angabe bleibt Collabora aus
+  antivirus:
+    infected_files: delete       # delete (Standard) | abort
 ```
 
 - **Rollen:** OpenCloud vergibt die Rolle aus dem Claim `groups` von Authelia (`PROXY_ROLE_ASSIGNMENT_DRIVER=oidc`), die erste passende Gruppe gilt (Admin vor Space-Admin vor User). Wer in keiner der Gruppen ist, wird bei der Anmeldung abgewiesen. `Domain Users` steht seit havora-identity 0.7.0 für jeden AD-Nutzer im Claim (im AD die primäre Gruppe, nicht in `member`). Eine eigene Gruppe, etwa „Dateiablage“, beschränkt die Nutzung auf deren Mitglieder (Lizenzzählung bei Bezahlfassungen).
@@ -70,6 +74,19 @@ cloud:
 | `cloud.office.edition` | `code`: Collabora Online Development Edition, laut Hersteller nicht für den Produktivbetrieb empfohlen; die Angabe ist die Bestätigung des Kunden (Typ B) | `business`: `cloud.office.business.image` und `.registry` |
 
 Bezahlfassungen werden nicht gespiegelt und nicht von Havora signiert; der Server zieht sie mit den Zugangsdaten des Kunden direkt vom Hersteller (`auth.json` von podman). Wechsel ohne Datenmigration: Daten und Konfiguration bleiben, nur das Image wechselt. **Ungetestet**, bis ein Test-Schlüssel der Hersteller vorliegt: welches Image und welche Registry OpenCloud bzw. Collabora ausliefern, ob ein Lizenzschlüssel zusätzlich in die Konfiguration muss (Collabora: Bauanleitung mit Kundenschlüssel; OpenCloud: Funktionen der Stufen Professional/Premium). Die Felder sind darauf vorbereitet, ein Schlüsselfeld kommt mit der Herstellerangabe dazu.
+
+## Virenscan (havora-antivirus)
+
+Aktiv, solange havora-antivirus läuft (`antivirus.enabled` nicht `false`); ein eigener Schalter in `cloud` ist nicht nötig. Ist es aus oder nicht installiert, läuft die Dateiablage ohne Prüfung weiter, `havora validate`/`apply` zeigen einen **Hinweis** (Stufe info, `cloud/antivirus`) und `havora status` „Virenscan Dateiablage“ mit 0 („aus“). Die eine WARN zur fehlenden Entscheidung kommt von havora-antivirus selbst.
+
+- **Ablauf:** OpenCloud schickt jeden Upload durch die Nachbearbeitung `virusscan` (`POSTPROCESSING_STEPS`). Bis zum Ergebnis ist er in Bearbeitung und lässt sich nicht herunterladen (HTTP 425). Der Dienst `antivirus` von OpenCloud holt ihn vom Datenserver und schickt ihn per `INSTREAM` an clamd (`/run/havora-antivirus/clamd.sock`).
+- **Eigener Container** `havora-cloud-antivirus` (Image von OpenCloud, `opencloud antivirus server`) im Netz von `havora-cloud-opencloud` (`Network=havora-cloud-opencloud.container`: NATS und Datenserver auf dessen `127.0.0.1`), `BindsTo=` OpenCloud, dort `Wants=`. Grund: Erreicht der Dienst clamd beim Start nicht, beendet er sich mit `os.Exit` (OpenCloud 7.2, `services/antivirus/pkg/command/server.go`); im Prozess von OpenCloud (`OC_ADD_RUN_SERVICES=antivirus`, wie in opencloud-compose) fiele damit die ganze Dateiablage aus, z. B. nach einem Neustart, solange clamd noch Signaturen lädt. So startet nur der Scan-Container neu, bis clamd antwortet.
+- **Zugriff auf den Socket:** `hv-cloud` in `hv-av-scan` (module.yaml `groups`), Bind-Mount `/run/havora-antivirus:/run/clamav`, `--group-add=keep-groups` wie bei havora-mail. Nur dieser Container sieht den Socket.
+- **Infizierte Dateien: `delete` (Standard).** Der Upload wird sofort gelöscht und nie freigegeben; der Nutzer bekommt eine Benachrichtigung, im Journal (`CONTAINER_NAME=havora-cloud-antivirus`) stehen Datei, Nutzer, Fund und Ergebnis. Das ist das sicherste Verhalten ohne Handarbeit: `abort` hält die Datei ebenfalls zurück, lässt sie aber im Upload-Bereich (`cloud/state`, mit Snapshots und Replikation) liegen, bis ein Admin sie mit `opencloud storage-users uploads …` prüft und entfernt; das ist Handarbeit je Kunde und bleibt eine Option für Fehlalarme (`cloud.antivirus.infected_files: abort`). `continue` (Datei mit Markierung freigeben) wird nicht angeboten.
+- **clamd nicht erreichbar:** Der Scan-Container startet neu (Healthcheck `/readyz`: NATS und clamd), Uploads warten. Fehler beim Scan wiederholt OpenCloud mit wachsendem Abstand (14 Versuche, ab 5 s, zusammen knapp einen Tag) und bricht danach ab (wie `abort`). Ungeprüft wird nichts freigegeben.
+- **Größe:** geprüft werden die ersten `antivirus.limits.max_file_size_mb` MB (Standard 100), größere Dateien nur bis dahin (`ANTIVIRUS_MAX_SCAN_SIZE_MODE=partial`, nicht `skip`). Die Grenze folgt `StreamMaxLength` von clamd: OpenCloud rechnet MB als 10^6 Byte, clamd M als 2^20, jeder Scan bleibt also darunter; sonst bräche clamd mit „INSTREAM size limit exceeded“ ab und der Upload hinge in den Wiederholungen. Der Scan streamt in Blöcken, der Container braucht wenig Speicher (`MemoryMax=256M`).
+- **Nicht geprüft** werden Dateien, die schon vor dem Einschalten da waren (OpenCloud 7.2 kennt keinen Scan auf Anforderung), und Dateien von 0 Byte.
+- **havora status** „Virenscan Dateiablage“: `127.0.0.1:9277/readyz` (PublishPort bei OpenCloud, nur Loopback); CRIT, wenn NATS oder clamd nicht erreichbar sind.
 
 ## CrowdSec
 
@@ -88,7 +105,7 @@ python3 ../freehold-ci/lint/quadlet-lint.py --dryrun module/quadlet
 ### E2E auf der VM
 
 ```
-tests/vm/eingabe.sh <arbeitsbereich> <eingabe>   # lokal: Pakete bauen (core, firewall, crowdsec, proxy, identity, cloud)
+tests/vm/eingabe.sh <arbeitsbereich> <eingabe>   # lokal: Pakete bauen (core, firewall, crowdsec, proxy, identity, antivirus, cloud)
 tests/vm/run-e2e.sh <eingabe> [--keep]           # auf dem Proxmox der Sandbox, VM 9285 (10.91.0.185), 16 GB RAM
 ```
 
@@ -115,7 +132,7 @@ Die Grenzen (je `MemoryHigh=1G`, `MemoryMax=1536M`) lassen Luft für mehrere gle
 ## Offen
 
 - **Verzeichnis:** OpenCloud kennt Nutzer erst nach ihrer ersten Anmeldung. Eine Anbindung an Samba per LDAP (nur lesen, `objectGUID`) würde alle AD-Nutzer und -Gruppen für Freigaben anbieten; braucht ein Dienstkonto in havora-identity.
-- **Virenscan** neuer Dateien über havora-antivirus (OpenCloud-Dienst `antivirus`, clamd-Socket): braucht Gruppen für Dienstnutzer im Modulvertrag (`hv-av-scan`).
+- **Virenscan vorhandener Dateien** nach dem Einschalten: OpenCloud 7.2 prüft nur neue Uploads.
 - **Mobil-Apps** mit fester Client-ID (ältere Versionen) und die Android-App mit WebFinger sind nicht geprüft.
 - **Bezahlfassungen** erst mit Test-Schlüssel der Hersteller (siehe Editionen).
 
