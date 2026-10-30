@@ -195,8 +195,11 @@ def step_rights():
     print(f"OK e2e-bert (user): Space anlegen 403, Nutzerliste HTTP {status}")
     name = "E2E Projekt " + secrets.token_hex(3)
     drive = anna.json("POST", f"{cloud}/graph/v1.0/drives", {"name": name}, expect=201)
-    users = anna.json("GET", f"{cloud}/graph/v1.0/users")["value"]
-    print(f"OK e2e-anna (admin): Space „{drive['name']}“ angelegt, Nutzerliste mit {len(users)} Konten")
+    users = sorted(u.get("onPremisesSamAccountName") for u in anna.json("GET", f"{cloud}/graph/v1.0/users")["value"])
+    # Nur Konten aus dem AD, die sich angemeldet haben; kein lokales Admin-Konto
+    if users != ["e2e-anna", "e2e-bert"]:
+        fail(f"Konten in OpenCloud: {users}, erwartet nur e2e-anna und e2e-bert")
+    print(f"OK e2e-anna (admin): Space „{drive['name']}“ angelegt; Konten nur aus dem AD: {users}, kein lokaler Admin")
 
 
 # --- Dateien über WebDAV ------------------------------------------------------

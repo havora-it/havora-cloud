@@ -64,7 +64,7 @@ for c in json.load(sys.stdin)["containers"]:
 status_green() { sut "! /usr/lib/check_mk_agent/local/havora | grep -E '^[123] '"; }
 memory() {
 	sut "for u in opencloud collabora; do echo MESSUNG Speicher \$u: \$((\$(systemctl --user -M hv-cloud@ show -P MemoryCurrent havora-cloud-\$u.service) / 1048576)) MiB; done
-		echo MESSUNG Speicher $1 gesamt: \$(free -m | awk '/^Mem:/ {print \$3 \" MiB belegt, \" \$7 \" MiB verfügbar von \" \$2}')
+		echo MESSUNG Speicher $1 gesamt: \$(LC_ALL=C free -m | awk '/^Mem:/ {print \$3 \" MiB belegt, \" \$7 \" MiB verfügbar von \" \$2}')
 		echo MESSUNG ARC $1: \$((\$(awk '/^size/ {print \$3}' /proc/spl/kstat/zfs/arcstats) / 1048576)) MiB
 		echo MESSUNG Container $1: \$(havora status --json | python3 -c 'import json,sys; print(len(json.load(sys.stdin)[\"containers\"]))')"
 }
@@ -121,7 +121,6 @@ check "Datasets cloud/data (1M), cloud/state (16K), cloud/cache (ohne Snapshot, 
 check "Ports 9200, 9980 nur auf 127.0.0.1" sut "ss -Htln | awk '{print \$4}' | grep -E ':(9200|9980)\$' | sort | tr '\\n' ' ' | grep -qx '127.0.0.1:9200 127.0.0.1:9980 '"
 check "Ports 9200, 9980 von außen zu" sut "! ip netns exec extern timeout 3 bash -c '</dev/tcp/192.0.2.1/9200' && ! ip netns exec extern timeout 3 bash -c '</dev/tcp/192.0.2.1/9980'"
 check "Container: read-only, Capabilities (OpenCloud keine, Collabora nur SYS_CHROOT), Speichergrenzen" sut "export XDG_RUNTIME_DIR=/run/user/\$(id -u hv-cloud); runuser -u hv-cloud -- env XDG_RUNTIME_DIR=\$XDG_RUNTIME_DIR podman inspect -f '{{.Name}} {{.HostConfig.ReadonlyRootfs}} {{.EffectiveCaps}}' havora-cloud-opencloud havora-cloud-collabora | tee /dev/stderr | tr '\\n' ';' | grep -qx 'havora-cloud-opencloud true \\[\\];havora-cloud-collabora true \\[CAP_SYS_CHROOT\\];' && test \$(systemctl --user -M hv-cloud@ show -P MemoryMax havora-cloud-opencloud.service) = 1610612736"
-check "Kein lokales Admin-Konto in OpenCloud (OC_ADMIN_USER_ID leer)" sut "! grep -q 'admin_user_id: [0-9a-f]' /srv/hv/cloud/config/opencloud.yaml || runuser -u hv-cloud -- env XDG_RUNTIME_DIR=/run/user/\$(id -u hv-cloud) podman exec havora-cloud-opencloud printenv OC_ADMIN_USER_ID | grep -qx ''"
 sut "systemd-run --unit=e2e-smtp-sink python3 /root/smtp-sink.py 10.77.0.1 1025 /root/smtp-sink" >/dev/null 2>&1
 check "Status ohne WARN/CRIT (Dateiablage, Office, WOPI)" status_green
 sut "havora status" >"$out-status.txt" 2>&1
