@@ -1,0 +1,60 @@
+{%- set office = config.cloud.office -%}
+# Office im Browser (Collabora Online). Nur auf 127.0.0.1:9980 für
+# havora-proxy (office.<domain>); WOPI nur von der Dateiablage
+# (aliasgroup1 in %h/collabora.env).
+[Unit]
+Description=Havora: Office im Browser (Collabora Online)
+After=network-online.target
+
+[Container]
+Image={{ office.business.image if office.edition == 'business' else 'registry.havora-it.de/havora-cloud/collabora:26.04' }}
+ContainerName=havora-cloud-collabora
+# Die Dateiablage ({{ hostname('cloud') }}, WOPI) erreicht der Container
+# über havora-proxy auf dem Host: 198.18.0.3 ist 127.0.0.1 des Hosts. Nicht
+# 169.254.1.3 wie bei den anderen Modulen: Collabora sperrt Verbindungen zu
+# link-local-Adressen (Metadaten-Dienste der Cloud-Anbieter, SSRF-Schutz).
+# 198.18.0.0/15 ist für Messungen reserviert und wird nie geroutet
+Network=pasta:--map-host-loopback,198.18.0.3
+AddHost={{ hostname('cloud') }}:198.18.0.3
+PublishPort=127.0.0.1:9980:9980/tcp
+# coolwsd läuft im Image als UID 1001 (ein subuid von hv-cloud); ohne
+# UserNS=keep-id, das beim ersten Start alle Schichten kopiert (1,3 GB,
+# auf ZFS mehrere Minuten). Der Proof-Key ist deshalb für alle lesbar, liegt
+# aber im Home von hv-cloud (0750)
+Volume=%h/collabora/proof_key:/etc/coolwsd/proof_key:ro
+Volume=/etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
+EnvironmentFile=%h/collabora.env
+Environment=TZ={{ config.customer.timezone }}
+ReadOnly=true
+# Jails der Dokumente und Cache im Speicher
+Tmpfs=/opt/cool/child-roots:U
+Tmpfs=/opt/cool/cache:U
+Tmpfs=/tmp:mode=1777
+NoNewPrivileges=true
+DropCapability=all
+# chroot in die Jails der Dokumente (gilt nur im Namensraum des
+# Dienstnutzers); die Jails selbst baut coolwsd mit Mount-Namensräumen
+AddCapability=SYS_CHROOT
+LogDriver=journald
+LogOpt=tag=coolwsd
+# Exec-Form: Das Image hat keine Shell (sonst /bin/sh -c)
+HealthCmd=["/usr/bin/coolwsd", "--probe", "--use-env-vars"]
+HealthInterval=30s
+HealthTimeout=10s
+HealthStartPeriod=60s
+HealthRetries=3
+Notify=healthy
+HealthOnFailure=kill
+AutoUpdate=registry
+
+[Service]
+# Proof-Key (WOPI) einmal erzeugen, mit openssl des Hosts (das Image hat keine Shell)
+ExecStartPre=/bin/sh -c 'test -s %h/collabora/proof_key || { mkdir -p %h/collabora && openssl genrsa -traditional -out %h/collabora/proof_key.neu 4096 2>/dev/null && mv %h/collabora/proof_key.neu %h/collabora/proof_key; } && chmod 0444 %h/collabora/proof_key'
+Restart=on-failure
+RestartSec=10s
+TimeoutStartSec=300
+MemoryHigh=1G
+MemoryMax=1536M
+
+[Install]
+WantedBy=default.target

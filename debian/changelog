@@ -1,0 +1,23 @@
+havora-cloud (0.1.0) unstable; urgency=medium
+
+  * Erste Fassung: Dateiablage auf Basis von OpenCloud 7.2 (Image
+    havora-cloud/opencloud) und Office im Browser auf Basis von Collabora
+    Online 26.04 (CODE, Image havora-cloud/collabora), rootless beim
+    Dienstnutzer hv-cloud, nur auf 127.0.0.1:9200 bzw. 9980, öffentlich
+    unter cloud.<domain> und office.<domain> über havora-proxy.
+  * Anmeldung nur per SSO über Authelia (öffentliche OIDC-Clients für
+    Web-Oberfläche, Desktop-, Android- und iOS-App), Konten bei der ersten
+    Anmeldung, Rollen aus AD-Gruppen (cloud.admin_groups,
+    space_admin_groups, user_groups).
+  * Collabora per WOPI nur für die Dateiablage (aliasgroup1), Admin-Konsole
+    aus, REST-Schnittstellen am Proxy gesperrt; Office erst nach
+    Entscheidung des Kunden (cloud.office.edition, ADR 0024 Typ B).
+  * Datasets cloud/data (1M, Dateien), cloud/state (16K, Verzeichnis,
+    Ereignisse, Suchindex), cloud/cache (Vorschaubilder, ohne Snapshot und
+    Replikation).
+  * Bezahlfassungen (cloud.edition enterprise, cloud.office.edition
+    business) mit Image und Registry-Zugang des Kunden.
+  * havora status: Dateiablage, Office (WOPI-Discovery), Office in der
+    Dateiablage.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Fri, 30 Oct 2026 22:00:00 +0100

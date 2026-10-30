@@ -1,0 +1,17 @@
+{%- set cloud = config.cloud -%}
+# Von havora verwaltet (Modul cloud) – nicht von Hand ändern.
+# Rollen in OpenCloud aus den AD-Gruppen (Claim groups von Authelia).
+# Die erste passende Zeile gilt, höchste Rolle zuerst. Wer in keiner der
+# Gruppen ist, wird bei der Anmeldung abgewiesen. Gruppen: cloud.admin_groups,
+# cloud.space_admin_groups, cloud.user_groups in der Antwortdatei.
+role_assignment:
+  driver: oidc
+  oidc_role_mapper:
+    role_claim: groups
+    role_mapping:
+{%- for role, groups in [('admin', cloud.admin_groups), ('spaceadmin', cloud.space_admin_groups), ('user', cloud.user_groups)] %}
+{%- for group in groups %}
+      - role_name: {{ role }}
+        claim_value: {{ group | tojson }}
+{%- endfor %}
+{%- endfor %}
