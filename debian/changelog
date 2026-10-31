@@ -1,6 +1,6 @@
 havora-cloud (0.4.0) unstable; urgency=medium
 
-  * Benachrichtigungen über smtp() von havora-core 0.14.0, Absender
+  * Benachrichtigungen über smtp() von havora-core 0.13.2, Absender
     "Dateiablage <smtp.sender>": mit havora-mail über das lokale Stalwart
     (Konto havora-smtp-cloud, mail.<domain>:4587 über 127.0.0.1, AddHost im
     Container), sonst direkt über smtp. Hinweis, wenn keine Mails gehen.

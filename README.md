@@ -66,7 +66,7 @@ cloud:
 - **Konten:** entstehen bei der ersten Anmeldung (`PROXY_AUTOPROVISION_ACCOUNTS`), Name = `preferred_username` (sAMAccountName), dazu Mail, Anzeigename und Gruppen aus den Claims. Kolleginnen, die sich noch nie angemeldet haben, findet die Freigabe-Suche noch nicht (siehe Offen).
 - **Apps:** Desktop-, Android- und iOS-App holen Client-ID und Scopes (mit `groups`) per WebFinger; die Desktop-App kann das ab 4.0, ältere Apps nutzen feste Client-IDs, die hier nicht eingetragen sind.
 - **Öffentliche Links** nur mit Passwort.
-- **Benachrichtigungen per Mail** über `smtp()` von havora-core (≥ 0.14.0), Absender „Dateiablage <`smtp.sender`>“ bzw. `smtp.senders.cloud`: Ist havora-mail aktiv, über das lokale Stalwart (Submission `mail.<domain>:4587` über 127.0.0.1, `AddHost` im Container, Konto `havora-smtp-cloud` mit App-Passwort, DKIM durch Stalwart), sonst direkt über den Abschnitt `smtp` der Antwortdatei. Ohne beides keine Mails; `validate` und `status` warnen (`smtp`). Das frühere Feld `cloud.smtp` gibt es nicht mehr (`validate` meldet einen Fehler).
+- **Benachrichtigungen per Mail** über `smtp()` von havora-core (≥ 0.13.2), Absender „Dateiablage <`smtp.sender`>“ bzw. `smtp.senders.cloud`: Ist havora-mail aktiv, über das lokale Stalwart (Submission `mail.<domain>:4587` über 127.0.0.1, `AddHost` im Container, Konto `havora-smtp-cloud` mit App-Passwort, DKIM durch Stalwart), sonst direkt über den Abschnitt `smtp` der Antwortdatei. Ohne beides keine Mails; `validate` und `status` warnen (`smtp`). Das frühere Feld `cloud.smtp` gibt es nicht mehr (`validate` meldet einen Fehler).
 
 ### Editionen (Lizenznehmer ist der Kunde, ADR 0024)
 
