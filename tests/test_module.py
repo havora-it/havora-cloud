@@ -27,12 +27,13 @@ META = yaml.safe_load((MODULE / "module.yaml").read_text())
 SCHEMA = json.loads((MODULE / "schema.json").read_text())
 FACTS = {"service_ip": "10.91.0.185", "wireguard_ip": "10.77.0.1"}
 SMTP = {"host": "smtp.example.net", "encryption": "starttls", "username": "sso@muster.de",
-        "password": "secret:smtp_password", "sender": "Anmeldung <sso@muster.de>"}
+        "password": "secret:smtp_password", "sender": "Kanzlei <sso@muster.de>"}
 CONFIG = {
     "customer": {"id": "muster", "name": "Muster & Söhne", "timezone": "Europe/Berlin"},
     "domain": {"primary": "muster.de", "hostnames": {}},
     "access": {"wireguard": {"address": "10.77.0.1/24"}, "internal_networks": ["192.168.10.0/24"]},
-    "identity": {"authelia": {"smtp": SMTP}},
+    "identity": {"authelia": {}},
+    "smtp": SMTP,
     "proxy": {},
     "crowdsec": {},
     # havora-antivirus aktiv (Basismodul; Standardwerte wie nach apply_defaults)
@@ -47,6 +48,43 @@ QUADLETS = ["havora-cloud-collabora.container", "havora-cloud-opencloud.containe
 AV_WHEN = "config.antivirus is defined and config.antivirus.get('enabled', true)"
 
 
+def split_sender(text):
+    """Wie havora.render.split_sender (havora-core 0.10.3)."""
+    match = re.fullmatch(r'\s*"?(.*?)"?\s*<([^<>]+)>\s*', text)
+    return (match.group(1).strip(), match.group(2).strip()) if match else ("", text.strip())
+
+
+def smtp_helper(config, module):
+    """Nachbau von smtp() aus havora-core 0.14.0 (Renderer._smtp). havora-mail
+    gilt als aktiv, wenn config den Abschnitt mail hat: Dann sendet das Modul
+    über Stalwart (Konto havora-smtp-<modul>), sonst direkt über smtp."""
+    def smtp(name=None):
+        primary = config["domain"]["primary"]
+        name = name or (META.get("smtp") or {}).get("name")
+        shared = config.get("smtp") or {}
+        local = "mail" in config and module != "mail"
+        if not shared and not local:
+            return None
+        if module in shared.get("senders", {}):
+            sender_name, address = split_sender(shared["senders"][module])
+        else:
+            sender_name, address = split_sender(shared.get("sender") or f"noreply@{primary}")
+            sender_name = name or sender_name
+        common = {"sender": f"{sender_name} <{address}>" if sender_name else address,
+                  "sender_name": sender_name, "sender_address": address}
+        if local:
+            return {"source": "mail", "local": True, "host": f"mail.{primary}", "port": 4587,
+                    "encryption": "starttls", "username": f"havora-smtp-{module}@{primary}",
+                    "password": f"geheim-smtp_{module}", **common}
+        encryption = shared.get("encryption", "starttls")
+        password = shared.get("password")
+        return {"source": "smtp", "local": False, "host": shared["host"],
+                "port": shared.get("port") or {"starttls": 587, "tls": 465, "none": 25}[encryption],
+                "encryption": encryption, "username": shared.get("username"),
+                "password": f"geheim-{password[7:]}" if password else None, **common}
+    return smtp
+
+
 def env(directory, config):
     def hostname(name):
         return f"{config['domain']['hostnames'].get(name, name)}.{config['domain']['primary']}"
@@ -57,7 +95,8 @@ def env(directory, config):
     e.filters["network"] = lambda v: str(ipaddress.ip_interface(v).network)
     e.filters["b64encode"] = lambda v: base64.b64encode(str(v).encode()).decode()
     e.globals.update(config=config, facts=FACTS, module=META, home="/srv/hv/cloud", hostname=hostname,
-                     secret=lambda name: f"geheim-{name}", oidc_clients=[])
+                     secret=lambda name: f"geheim-{name}", oidc_clients=[],
+                     smtp=smtp_helper(config, "cloud"), smtp_local=lambda: "mail" in config)
     return e
 
 
@@ -118,7 +157,7 @@ def test_module_contract():
 
 def test_module_yaml_against_core_schema_shape():
     allowed = {"name", "package", "tier", "user", "groups", "subids", "datasets", "requires", "publish", "hostnames",
-               "oidc_clients", "databases", "secrets", "healthchecks", "notices", "checks", "status_checks",
+               "oidc_clients", "databases", "smtp", "secrets", "healthchecks", "notices", "checks", "status_checks",
                "files", "quadlets", "enable"}
     assert set(META) <= allowed
     for notice in META["notices"]:
@@ -179,21 +218,34 @@ def test_environment_hostnames_override():
     assert c["aliasgroup1"] == "https://dateien.muster.de:443" and c["server_name"] == "buero.muster.de"
 
 
-def test_smtp_inherited_and_own():
+def test_smtp_direct_and_via_stalwart():
+    """smtp() von havora-core 0.14.0: Absender „Dateiablage <smtp.sender>“."""
     e = environment()
     assert e["NOTIFICATIONS_SMTP_HOST"] == "smtp.example.net" and e["NOTIFICATIONS_SMTP_PORT"] == "587"
     assert e["NOTIFICATIONS_SMTP_SENDER"] == "Dateiablage <sso@muster.de>"
     assert e["NOTIFICATIONS_SMTP_ENCRYPTION"] == "starttls" and e["NOTIFICATIONS_SMTP_PASSWORD"] == "geheim-smtp_password"
-    own = {"host": "relay.example.net", "encryption": "tls", "sender": "Dateien <cloud@muster.de>"}
-    e = environment(config=configured(smtp=own))
+    assert "AddHost=mail." not in render("havora-cloud-opencloud.container", quadlet=True)
+    config = copy.deepcopy(CONFIG)
+    config["smtp"] = {"host": "relay.example.net", "encryption": "tls", "senders": {"cloud": "Dateien <cloud@muster.de>"}}
+    e = environment(config=config)
     assert e["NOTIFICATIONS_SMTP_ENCRYPTION"] == "ssltls" and e["NOTIFICATIONS_SMTP_PORT"] == "465"
     assert e["NOTIFICATIONS_SMTP_SENDER"] == "Dateien <cloud@muster.de>"
     assert e["NOTIFICATIONS_SMTP_AUTHENTICATION"] == "none" and "NOTIFICATIONS_SMTP_PASSWORD" not in e
+    # mit havora-mail: Stalwart über 127.0.0.1, eigenes Konto
+    config = dict(CONFIG, mail={})
+    e = environment(config=config)
+    assert e["NOTIFICATIONS_SMTP_HOST"] == "mail.muster.de" and e["NOTIFICATIONS_SMTP_PORT"] == "4587"
+    assert e["NOTIFICATIONS_SMTP_USERNAME"] == "havora-smtp-cloud@muster.de"
+    assert e["NOTIFICATIONS_SMTP_PASSWORD"] == "geheim-smtp_cloud"
+    assert "AddHost=mail.muster.de:169.254.1.3" in render("havora-cloud-opencloud.container", config, quadlet=True)
+    # ohne Relay: keine Mails, Hinweis
     config = copy.deepcopy(CONFIG)
-    del config["identity"]["authelia"]["smtp"]
+    del config["smtp"]
     assert not any(k.startswith("NOTIFICATIONS_SMTP") for k in environment(config=config))
+    (missing,) = [n for n in META["notices"] if n["path"] == "smtp"]
+    assert condition(missing["when"], config) and not condition(missing["when"], CONFIG)
     with pytest.raises(jinja2.UndefinedError):
-        environment(config=configured(smtp=dict(own, username="a\nPROXY_ENABLE_BASIC_AUTH=true")))
+        environment(config=dict(CONFIG, smtp=dict(SMTP, username="a\nPROXY_ENABLE_BASIC_AUTH=true")))
 
 
 def test_role_mapping():
@@ -390,7 +442,7 @@ def test_package_install_paths():
     assert install == ["module/*", "usr/share/havora/modules/cloud", "sbin/havora-cloud", "usr/sbin"]
     assert (ROOT / "debian" / "havora-cloud.manpages").read_text().split() == ["man/havora-cloud.8"]
     control = (ROOT / "debian" / "control").read_text()
-    assert "havora-core (>= 0.10.2)" in control and "openssl" in control
+    assert "havora-core (>= 0.14.0)" in control and "openssl" in control
 
 
 # --- Virenscan (havora-antivirus) ------------------------------------------

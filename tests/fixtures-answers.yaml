@@ -22,15 +22,13 @@ access:
   ssh_authorized_keys: ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG92xvKlgB5j5ZyvT0D9pNs+80Hq3RnckhG4P4OYxlWs test"]
 users:
   - {username: admin.test, given_name: Admin, surname: Test, admin: true}
-identity:
-  authelia:
-    smtp:
-      host: 10.77.0.1
-      port: 1025
-      encryption: none
-      username: havora
-      password: secret:smtp_password
-      sender: "Anmeldung <sso@e2e.example.org>"
+smtp:
+  host: 10.77.0.1
+  port: 1025
+  encryption: none
+  username: havora
+  password: secret:smtp_password
+  senders: {identity: "Anmeldung <sso@e2e.example.org>"}
 modules: {optional: [cloud]}
 antivirus: {enabled: true}
 cloud:

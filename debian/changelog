@@ -1,3 +1,14 @@
+havora-cloud (0.4.0) unstable; urgency=medium
+
+  * Benachrichtigungen über smtp() von havora-core 0.14.0, Absender
+    "Dateiablage <smtp.sender>": mit havora-mail über das lokale Stalwart
+    (Konto havora-smtp-cloud, mail.<domain>:4587 über 127.0.0.1, AddHost im
+    Container), sonst direkt über smtp. Hinweis, wenn keine Mails gehen.
+  * cloud.smtp und das Erben von identity.authelia.smtp entfernt; validate
+    meldet beide als Fehler mit Verweis auf smtp.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sat, 31 Oct 2026 20:00:00 +0100
+
 havora-cloud (0.3.0) unstable; urgency=medium
 
   * Infizierte Uploads kommen in Quarantäne statt gelöscht zu werden:
