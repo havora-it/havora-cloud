@@ -156,3 +156,8 @@ quadlets:
   # über den Socket von havora-antivirus)
   - file: havora-cloud-antivirus.container
     when: "config.antivirus is defined and config.antivirus.get('enabled', true)"
+enable:
+  # Quarantäne: infizierte Uploads nach cloud.antivirus.quarantine_days
+  # endgültig verwerfen (havora-cloud quarantine expire, täglich). Immer,
+  # auch ohne Virenscan: Was noch in Quarantäne liegt, läuft trotzdem ab
+  - havora-cloud-quarantine.timer

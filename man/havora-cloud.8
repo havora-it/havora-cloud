@@ -1,0 +1,81 @@
+.TH HAVORA-CLOUD 8 "2026-10-31" "havora-cloud 0.3.0" "Havora Workspace"
+.SH NAME
+havora-cloud \- Quarantäne infizierter Uploads der Dateiablage (OpenCloud) auf Havora-Servern
+.SH SYNOPSIS
+.B havora-cloud quarantine
+.RB { list " [" \-\-json "] | " show
+.IR id " [" \fB\-\-json\fR "] | " \fBrelease\fR " " id " [" \fB\-\-yes\fR "] | " \fBdelete\fR " " id
+.RB [ \-\-yes "] | " expire }
+.SH BESCHREIBUNG
+Das Modul
+.B cloud
+lässt jeden Upload der Dateiablage vom Dienst antivirus von OpenCloud über
+clamd (havora-antivirus) prüfen. Mit
+.B cloud.antivirus.infected_files: abort
+(Standard) gibt OpenCloud einen infizierten Upload nie frei: In der
+Dateiablage entsteht keine Datei (überschreibt der Upload eine vorhandene
+Datei, bleibt deren vorige Fassung), der Nutzer bekommt eine
+Benachrichtigung („Virus gefunden“), und OpenCloud behält Inhalt und
+Beschreibung der Upload-Sitzung in seinem Upload-Bereich
+/srv/hv/cloud/data/uploads/<id> und <id>.info (Fund, Zeit, Nutzer, Ordner).
+Das ist die Quarantäne; havora-cloud kopiert nichts, es verwaltet nur
+diese Sitzungen. Solange dort Dateien liegen, meldet
+.B havora status
+„Quarantäne Dateiablage“ mit WARN und der Anzahl.
+.PP
+Alle Befehle laufen als root. Freigeben und Verwerfen stehen im Journal
+(SYSLOG_IDENTIFIER=havora-cloud-quarantine):
+.B journalctl -t havora-cloud-quarantine
+.SH BEFEHLE
+.TP
+.B quarantine list
+Uploads in Quarantäne, älteste zuerst: Kurz-ID, Zeit des Funds, Nutzer,
+Datei (Pfad im Space des Uploads) und Fund von clamd.
+.B \-\-json
+gibt alle Felder aus, auch das Ablaufdatum.
+.TP
+.BI "quarantine show " id
+Einzelheiten zu einem Upload. Als
+.I id
+reicht der Anfang der ID (mindestens 4 Zeichen, eindeutig).
+.TP
+.BI "quarantine release " id
+Gibt einen Upload nach bewusster Entscheidung frei, etwa bei einem
+Fehlalarm. Fragt nach (Eingabe „freigeben“; ohne Konsole nur mit
+.BR \-\-yes ).
+Die Datei kommt ohne erneuten Virenscan in den Ordner des Uploads im Space
+des Nutzers (gibt es ihn nicht mehr, in die Wurzel des Space), bei
+gleichem Namen als „<name> (freigegeben)“. OpenCloud übernimmt sie beim
+nächsten Auflisten des Ordners (posix-Treiber); spätestens beim nächsten
+Start von OpenCloud. Einen Neustart braucht es nicht.
+.TP
+.BI "quarantine delete " id
+Verwirft einen Upload endgültig (Eingabe „verwerfen“ oder
+.BR \-\-yes ).
+Entspricht
+.BR "opencloud storage-users uploads sessions \-\-id <id> \-\-clean" .
+.TP
+.B quarantine expire
+Verwirft alle Uploads, deren Fund älter ist als
+.B cloud.antivirus.quarantine_days
+(Standard 30). Läuft täglich über havora-cloud-quarantine.timer (von
+.B havora apply
+aktiviert).
+.SH DATEIEN
+.TP
+/srv/hv/cloud/data/uploads
+Upload-Bereich von OpenCloud (Dataset cloud/data) mit den Sitzungen.
+.TP
+/srv/hv/cloud/status.env
+Schalter für havora status, darunter QUARANTINE_DAYS (von havora apply
+geschrieben).
+.SH HINWEISE
+Die Quarantäne liegt im Dataset cloud/data und damit in dessen Snapshots
+und in der Replikation (bashclub-zsync), wie jede andere Datei der
+Dateiablage auch: nur gespeichert, nie ausgeführt oder ausgeliefert. Nach
+.B delete
+bzw. dem Ablauf verschwindet sie aus älteren Snapshots erst mit deren
+Ablauf.
+.SH SIEHE AUCH
+.BR havora (8),
+README von havora-cloud (Virenscan, Quarantäne).

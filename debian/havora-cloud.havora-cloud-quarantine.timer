@@ -1,0 +1,12 @@
+[Unit]
+Description=Havora Workspace: Quarantäne der Dateiablage nach Ablauf verwerfen
+Documentation=man:havora-cloud(8)
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+Unit=havora-cloud-quarantine.service
+
+[Install]
+WantedBy=timers.target

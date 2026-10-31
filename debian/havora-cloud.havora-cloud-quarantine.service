@@ -1,0 +1,10 @@
+[Unit]
+Description=Havora Workspace: Quarantäne der Dateiablage nach Ablauf verwerfen
+Documentation=man:havora-cloud(8)
+After=havora-unlock.service
+# Nur mit entsperrten Daten (Dataset cloud/data mit dem Upload-Bereich)
+ConditionPathIsMountPoint=/srv/hv/cloud/data
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/havora-cloud quarantine expire
