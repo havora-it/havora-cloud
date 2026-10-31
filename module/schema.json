@@ -104,48 +104,6 @@
           ],
           "default": "warn"
         },
-        "smtp": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "host",
-            "sender"
-          ],
-          "description": "SMTP-Relay für Benachrichtigungen (Freigaben, Space-Mitgliedschaften). Fehlt es, nimmt havora-cloud das Relay aus identity.authelia.smtp (Absender dann \"Dateiablage <Adresse von dort>\"); fehlen beide, verschickt die Dateiablage keine Mails.",
-          "properties": {
-            "host": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9.:-]+$"
-            },
-            "port": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 65535,
-              "description": "Standard: 587 (starttls), 465 (tls), 25 (none)"
-            },
-            "encryption": {
-              "enum": [
-                "starttls",
-                "tls",
-                "none"
-              ],
-              "default": "starttls"
-            },
-            "username": {
-              "type": "string",
-              "minLength": 1
-            },
-            "password": {
-              "type": "string",
-              "pattern": "^secret:[a-z0-9_]+$"
-            },
-            "sender": {
-              "type": "string",
-              "minLength": 3,
-              "description": "Absender, z. B. \"Dateiablage <cloud@example.org>\""
-            }
-          }
-        },
         "office": {
           "type": "object",
           "additionalProperties": false,
