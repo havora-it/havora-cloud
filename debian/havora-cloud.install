@@ -1,1 +1,2 @@
 module/* usr/share/havora/modules/cloud
+sbin/havora-cloud usr/sbin

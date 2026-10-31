@@ -36,7 +36,10 @@ Environment=OC_LOG_COLOR=false
 Environment=ANTIVIRUS_LOG_LEVEL=info
 Environment=ANTIVIRUS_SCANNER_TYPE=clamav
 Environment=ANTIVIRUS_CLAMAV_SOCKET=/run/clamav/clamd.sock
-Environment=ANTIVIRUS_INFECTED_FILE_HANDLING={{ cloud.get('antivirus', {}).get('infected_files', 'delete') }}
+# Funde: abort (Standard) gibt den Upload nie frei und lässt ihn im
+# Upload-Bereich von OpenCloud (Quarantäne, havora-cloud quarantine);
+# delete löscht ihn sofort
+Environment=ANTIVIRUS_INFECTED_FILE_HANDLING={{ cloud.get('antivirus', {}).get('infected_files', 'abort') }}
 # Größere Dateien: nur die ersten {{ scan_mb }} MB prüfen (partial), nicht
 # ganz überspringen (skip). clamd weist längere Datenströme ab
 # (StreamMaxLength {{ scan_mb }}M aus antivirus.limits.max_file_size_mb).

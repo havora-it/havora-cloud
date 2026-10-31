@@ -6,7 +6,9 @@
 # firewall, crowdsec, identity, proxy, antivirus) plus havora-cloud mit
 # Collabora CODE aus <eingabe>, havora apply, Container healthy, Anmeldung
 # per SSO mit TOTP als AD-Nutzer, Rollen aus AD-Gruppen, Dateien per
-# WebDAV, Virenscan der Uploads (EICAR gelöscht, saubere Datei geht durch;
+# WebDAV, Virenscan der Uploads (EICAR in Quarantäne, saubere Datei geht
+# durch; Quarantäne mit havora-cloud quarantine list/show/delete/release,
+# Ablauf mit simulierter Zeit, Status WARN; infected_files: delete;
 # antivirus aus und wieder an), docx in Collabora bearbeiten und speichern,
 # Collabora-Verwaltung gesperrt, nmap von außen, Speicherverbrauch,
 # Neustart mit Tang. Danach VM löschen (--keep: behalten).
@@ -146,9 +148,29 @@ check "Dateien hoch- und herunterladen (WebDAV)" ext files e2e-bert
 check "Client-Adresse im Log von Caddy (192.0.2.7)" sut "journalctl -q CONTAINER_NAME=havora-proxy-caddy --since -10min | grep -q '\"host\":\"cloud.$domain\".*' && journalctl -q CONTAINER_NAME=havora-proxy-caddy --since -10min | grep 'cloud.$domain' | grep -q '192.0.2.7'"
 
 echo "== Virenscan (havora-antivirus)"
-check "EICAR per WebDAV gelöscht, saubere Datei geht durch" ext virus e2e-bert on
-check "   Fund im Journal (opencloud-antivirus: infected, outcome delete)" sut "journalctl -q CONTAINER_NAME=havora-cloud-antivirus --since -10min | grep '\"infected\":true' | grep -q '\"outcome\":\"delete\"'"
+check "EICAR per WebDAV in Quarantäne (nicht abrufbar), Benachrichtigung, saubere Datei geht durch" ext virus e2e-bert on
+check "   Fund im Journal (opencloud-antivirus: infected, outcome abort)" sut "journalctl -q CONTAINER_NAME=havora-cloud-antivirus --since -10min | grep '\"infected\":true' | grep -q '\"outcome\":\"abort\"'"
 check "Keine Sperre für den normalen Nutzer (192.0.2.7) nach dem Virenscan" sut "! cscli decisions list -o raw | grep -q '192.0.2.7'"
+
+echo "== Quarantäne (havora-cloud quarantine)"
+check "Quarantäne leeren (EICAR aus der vorigen Prüfung)" loc quarantine clear
+check "Timer havora-cloud-quarantine aktiv, Befehl und Handbuch installiert" sut "systemctl is-enabled -q havora-cloud-quarantine.timer && systemctl is-active -q havora-cloud-quarantine.timer && test -x /usr/sbin/havora-cloud && test -f /usr/share/man/man8/havora-cloud.8.gz"
+check "list zeigt den EICAR-Upload, Status WARN mit Anzahl, delete verwirft" loc quarantine list-delete e2e-bert
+check "release: zwei EICAR nach Bestätigung freigegeben, für den Nutzer abrufbar" loc quarantine release e2e-bert
+check "Ablauf der Aufbewahrung (simulierte Zeit)" loc quarantine expire e2e-bert
+check "havora-cloud-quarantine.service läuft durch" sut "systemctl start havora-cloud-quarantine.service && test \$(systemctl show -P Result havora-cloud-quarantine.service) = success && journalctl -q -u havora-cloud-quarantine.service --since -5min | grep -q 'weiter in Quarantäne'"
+check "Status ohne WARN/CRIT nach den Quarantäne-Prüfungen" status_green
+check "Idempotenz: apply -n leer (Quarantäne)" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
+
+echo "== Infizierte Uploads löschen (cloud.antivirus.infected_files: delete)"
+sut "sed -i 's/^  office: {edition: code}/  office: {edition: code}\\n  antivirus: {infected_files: delete}/' /var/lib/havora/havora.yaml"
+check "havora apply (delete)" sut "havora apply && grep -q 'ANTIVIRUS_INFECTED_FILE_HANDLING=delete' /etc/containers/systemd/users/\$(id -u hv-cloud)/havora-cloud-antivirus.container"
+check "Virenscan healthy (delete)" healthy cloud "opencloud collabora antivirus"
+check "EICAR gelöscht (keine Quarantäne), saubere Datei geht durch" ext virus e2e-bert delete
+check "   Fund im Journal (outcome delete), Status Quarantäne leer" sut "journalctl -q CONTAINER_NAME=havora-cloud-antivirus --since -5min | grep '\"infected\":true' | grep -q '\"outcome\":\"delete\"' && /usr/lib/check_mk_agent/local/havora | grep -q '^0 \"Havora Quarantäne Dateiablage\" - leer: infizierte Uploads werden sofort gelöscht'"
+sut "sed -i '/^  antivirus: {infected_files: delete}/d' /var/lib/havora/havora.yaml"
+check "havora apply (wieder abort)" sut "havora apply && grep -q 'ANTIVIRUS_INFECTED_FILE_HANDLING=abort' /etc/containers/systemd/users/\$(id -u hv-cloud)/havora-cloud-antivirus.container"
+check "Virenscan healthy (abort)" healthy cloud "opencloud collabora antivirus"
 
 echo "== Virenscan aus (antivirus.enabled: false)"
 sut "sed -i 's/^antivirus: {enabled: true}/antivirus: {enabled: false}/' /var/lib/havora/havora.yaml"
@@ -165,7 +187,8 @@ echo "== Virenscan wieder an"
 sut "sed -i 's/^antivirus: {enabled: false}/antivirus: {enabled: true}/' /var/lib/havora/havora.yaml"
 check "havora apply (Virenscan an)" sut "havora apply"
 check "OpenCloud, Collabora und Virenscan healthy" healthy cloud "opencloud collabora antivirus"
-check "EICAR gelöscht, saubere Datei geht durch (wieder an)" ext virus e2e-bert on
+check "EICAR in Quarantäne, saubere Datei geht durch (wieder an)" ext virus e2e-bert on
+check "Quarantäne leeren" loc quarantine clear
 check "Idempotenz: apply -n leer (Virenscan an)" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
 
 echo "== Office (Collabora)"
@@ -179,17 +202,20 @@ check "Keine Sperre für den normalen Nutzer (192.0.2.7) nach Dateiablage und Of
 check "Idempotenz nach den Prüfungen" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
 
 echo "== Neustart"
+check "EICAR in Quarantäne für den Neustart" loc quarantine keep e2e-bert
 sut "systemctl reboot" 2>/dev/null
 check "Testserver wieder erreichbar" wait_sut
 check "rpool/hv entsperrt (Tang)" sut "timeout 120 sh -c 'until test \$(zfs get -H -o value keystatus rpool/hv) = available; do sleep 3; done'"
 check "OpenCloud, Collabora und Virenscan nach Neustart aktiv" sut "timeout 600 sh -c 'until systemctl --user -M hv-cloud@ is-active -q havora-cloud-opencloud.service && systemctl --user -M hv-cloud@ is-active -q havora-cloud-collabora.service && systemctl --user -M hv-cloud@ is-active -q havora-cloud-antivirus.service; do sleep 5; done'"
 check "Authelia und Caddy nach Neustart aktiv" sut "timeout 420 sh -c 'until systemctl --user -M hv-identity@ is-active -q havora-identity-authelia.service && systemctl --user -M hv-proxy@ is-active -q havora-proxy-caddy.service; do sleep 5; done'"
 check "OpenCloud, Collabora und Virenscan healthy" healthy cloud "opencloud collabora antivirus"
+check "Quarantäne nach Neustart erhalten, Status WARN, danach verworfen" loc quarantine after-reboot
 check "Status nach Neustart ohne WARN/CRIT" sh -c "for i in \$(seq 12); do ssh $ssh_opts root@$ip \"! /usr/lib/check_mk_agent/local/havora | grep -E '^[123] '\" && exit 0; sleep 10; done; ssh $ssh_opts root@$ip /usr/lib/check_mk_agent/local/havora | grep -E '^[123] '; exit 1"
 check "apply -n nach Neustart leer" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
 # Namespace extern ist nach dem Neustart weg: vom Server selbst
 check "Anmeldung per SSO nach Neustart, Dateien erhalten, Office" sh -c "ssh $ssh_opts root@$ip 'cd /; CLOUD_ADDR=127.0.0.1 python3 /root/cloud-e2e.py login e2e-bert user && CLOUD_ADDR=127.0.0.1 python3 /root/cloud-e2e.py office e2e-bert'"
-check "EICAR gelöscht, saubere Datei geht durch (nach Neustart)" sh -c "ssh $ssh_opts root@$ip 'cd /; CLOUD_ADDR=127.0.0.1 python3 /root/cloud-e2e.py virus e2e-bert on'"
+check "EICAR in Quarantäne, saubere Datei geht durch (nach Neustart)" sh -c "ssh $ssh_opts root@$ip 'cd /; CLOUD_ADDR=127.0.0.1 python3 /root/cloud-e2e.py virus e2e-bert on'"
+check "Quarantäne nach Neustart: list, delete" sh -c "ssh $ssh_opts root@$ip 'cd /; CLOUD_ADDR=127.0.0.1 python3 /root/cloud-e2e.py quarantine clear && /usr/lib/check_mk_agent/local/havora | grep -q \"^0 .Havora Quarantäne Dateiablage. - keine\"'"
 check "Speicher nach Neustart" memory "nach Neustart"
 
 if [ "$keep" != --keep ]; then

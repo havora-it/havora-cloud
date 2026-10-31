@@ -387,7 +387,8 @@ def test_status_without_env(tmp_path):
 
 def test_package_install_paths():
     install = (ROOT / "debian" / "havora-cloud.install").read_text().split()
-    assert install == ["module/*", "usr/share/havora/modules/cloud"]
+    assert install == ["module/*", "usr/share/havora/modules/cloud", "sbin/havora-cloud", "usr/sbin"]
+    assert (ROOT / "debian" / "havora-cloud.manpages").read_text().split() == ["man/havora-cloud.8"]
     control = (ROOT / "debian" / "control").read_text()
     assert "havora-core (>= 0.10.2)" in control and "openssl" in control
 
@@ -449,7 +450,8 @@ def test_antivirus_quadlet():
     assert c["Exec"] == '-c "exec opencloud antivirus server"'
     assert c["HealthCmd"] == "curl -fsS -o /dev/null http://127.0.0.1:9277/readyz"
     assert e["ANTIVIRUS_SCANNER_TYPE"] == "clamav" and e["ANTIVIRUS_CLAMAV_SOCKET"] == "/run/clamav/clamd.sock"
-    assert e["ANTIVIRUS_INFECTED_FILE_HANDLING"] == "delete"
+    # Standard: Quarantäne (abort), nie freigeben
+    assert e["ANTIVIRUS_INFECTED_FILE_HANDLING"] == "abort"
     assert e["ANTIVIRUS_MAX_SCAN_SIZE"] == "100MB" and e["ANTIVIRUS_MAX_SCAN_SIZE_MODE"] == "partial"
     assert e["ANTIVIRUS_DEBUG_ADDR"] == "0.0.0.0:9277" and e["ANTIVIRUS_LOG_LEVEL"] == "info"
     assert q["Service"]["MemoryMax"] == "256M"
@@ -465,16 +467,42 @@ def test_antivirus_scan_size_follows_clamd():
 
 
 def test_antivirus_infected_files():
-    config = configured(antivirus={"infected_files": "abort"})
-    assert antivirus_env(config)[2]["ANTIVIRUS_INFECTED_FILE_HANDLING"] == "abort"
+    config = configured(antivirus={"infected_files": "delete"})
+    assert antivirus_env(config)[2]["ANTIVIRUS_INFECTED_FILE_HANDLING"] == "delete"
     root = {"$defs": SCHEMA["$defs"], **SCHEMA["properties"]["cloud"]}
     validator = jsonschema.Draft202012Validator(root)
     prop = SCHEMA["properties"]["cloud"]["properties"]["antivirus"]
-    assert prop["properties"]["infected_files"]["default"] == "delete"
-    for good in ({"antivirus": {}}, {"antivirus": {"infected_files": "abort"}}):
+    assert prop["properties"]["infected_files"]["default"] == "abort"
+    assert prop["properties"]["quarantine_days"]["default"] == 30
+    for good in ({"antivirus": {}}, {"antivirus": {"infected_files": "delete"}},
+                 {"antivirus": {"infected_files": "abort", "quarantine_days": 1}},
+                 {"antivirus": {"quarantine_days": 365}}):
         assert not list(validator.iter_errors(good)), good
-    for bad in ({"antivirus": {"infected_files": "continue"}}, {"antivirus": {"enabled": False}}):
+    for bad in ({"antivirus": {"infected_files": "continue"}}, {"antivirus": {"enabled": False}},
+                {"antivirus": {"quarantine_days": 0}}, {"antivirus": {"quarantine_days": "30"}},
+                {"antivirus": {"quarantine_days": 366}}):
         assert list(validator.iter_errors(bad)), bad
+
+
+def test_quarantine_days_in_status_env():
+    values = dict(line.split("=", 1) for line in render("status.env.j2").splitlines() if "=" in line
+                  and not line.startswith("#"))
+    assert values["INFECTED_FILES"] == "abort" and values["QUARANTINE_DAYS"] == "30"
+    values = dict(line.split("=", 1) for line in render("status.env.j2", configured(
+        antivirus={"quarantine_days": 7})).splitlines() if "=" in line and not line.startswith("#"))
+    assert values["QUARANTINE_DAYS"] == "7"
+
+
+def test_quarantine_timer():
+    assert META["enable"] == ["havora-cloud-quarantine.timer"]
+    timer = (ROOT / "debian" / "havora-cloud.havora-cloud-quarantine.timer").read_text()
+    service = (ROOT / "debian" / "havora-cloud.havora-cloud-quarantine.service").read_text()
+    assert "OnCalendar=daily" in timer and "Persistent=true" in timer
+    assert "Unit=havora-cloud-quarantine.service" in timer
+    assert "ExecStart=/usr/sbin/havora-cloud quarantine expire" in service
+    assert "ConditionPathIsMountPoint=/srv/hv/cloud/data" in service
+    rules = (ROOT / "debian" / "rules").read_text()
+    assert "--name=havora-cloud-quarantine --no-enable --no-start" in rules
 
 
 def test_status_antivirus(tmp_path):
@@ -483,18 +511,18 @@ def test_status_antivirus(tmp_path):
     for config, active in antivirus_states():
         (tmp_path / "status.env").write_text(render("status.env.j2", config))
         s = status.settings()
-        assert s["ANTIVIRUS"] == ("on" if active else "off") and s["INFECTED_FILES"] == "delete"
+        assert s["ANTIVIRUS"] == ("on" if active else "off") and s["INFECTED_FILES"] == "abort"
     out = subprocess.run([sys.executable, str(MODULE / "bin" / "status")], capture_output=True, text=True,
                          env={"HAVORA_HOME": str(tmp_path)}, timeout=60)
-    assert out.stdout.splitlines()[-1].startswith('0 "Virenscan Dateiablage" - aus: havora-antivirus nicht aktiv')
+    assert out.stdout.splitlines()[-2].startswith('0 "Virenscan Dateiablage" - aus: havora-antivirus nicht aktiv')
     (tmp_path / "status.env").write_text(render("status.env.j2", CONFIG))
     out = subprocess.run([sys.executable, str(MODULE / "bin" / "status")], capture_output=True, text=True,
                          env={"HAVORA_HOME": str(tmp_path)}, timeout=60)
     # Ohne laufenden Dienst: CRIT
-    assert re.fullmatch(r'2 "Virenscan Dateiablage" - nicht erreichbar: .*', out.stdout.splitlines()[-1])
+    assert re.fullmatch(r'2 "Virenscan Dateiablage" - nicht erreichbar: .*', out.stdout.splitlines()[-2])
     status.get = lambda host, path, port=None, tls=False: (200, b"ok")
     assert status.antivirus(status.settings()) == (
-        0, "Uploads werden über clamd (havora-antivirus) geprüft, infizierte Dateien werden gelöscht")
+        0, "Uploads werden über clamd (havora-antivirus) geprüft, infizierte Dateien kommen in Quarantäne")
     status.get = lambda host, path, port=None, tls=False: (503, b'{"clamd":\n "down"}')
     state, text = status.antivirus(status.settings())
     assert state == 2 and "\n" not in text and "HTTP 503" in text

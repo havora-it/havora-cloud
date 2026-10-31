@@ -1,0 +1,364 @@
+#!/usr/bin/python3
+"""havora-cloud: Hilfsbefehle des Moduls cloud (als root).
+
+  havora-cloud quarantine list [--json]   infizierte Uploads in Quarantäne
+  havora-cloud quarantine show <id>       Einzelheiten zu einem Upload
+  havora-cloud quarantine release <id>    nach Prüfung freigeben (Rückfrage)
+  havora-cloud quarantine delete <id>     endgültig verwerfen (Rückfrage)
+  havora-cloud quarantine expire          nach cloud.antivirus.quarantine_days
+                                          verwerfen (havora-cloud-quarantine.timer)
+
+Die Quarantäne ist der Upload-Bereich von OpenCloud selbst: Mit
+ANTIVIRUS_INFECTED_FILE_HANDLING=abort (cloud.antivirus.infected_files:
+abort, Standard) gibt OpenCloud einen infizierten Upload nie frei, legt
+keinen Eintrag in der Dateiablage an (bzw. stellt beim Überschreiben die
+vorige Fassung wieder her) und lässt Inhalt und Beschreibung der
+Upload-Sitzung unter <data>/uploads/<id> und <id>.info liegen (mit Fund
+scanResult und Status failed). Dieser Befehl verwaltet nur diese Sitzungen,
+er kopiert nichts. Jede Freigabe und jedes Verwerfen steht im Journal
+(SYSLOG_IDENTIFIER=havora-cloud-quarantine). Details: man havora-cloud.
+"""
+import argparse
+import datetime
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+HOME = Path(os.environ.get("HAVORA_HOME", "/srv/hv/cloud"))
+# Wurzel des posix-Treibers (STORAGE_USERS_POSIX_ROOT=/data im Container)
+DATA = Path(os.environ.get("HAVORA_CLOUD_DATA", str(HOME / "data")))
+TAG = "havora-cloud-quarantine"
+DEFAULT_DAYS = 30
+# Kennungen des posix-Treibers an Verzeichnissen (xattrs): Wurzel eines Space
+XATTR_ID = "user.oc.id"
+XATTR_SPACE = "user.oc.space.id"
+SHORT = 8
+
+
+class Error(Exception):
+    pass
+
+
+def quarantine_days(home=None):
+    """cloud.antivirus.quarantine_days aus status.env (von havora apply geschrieben)."""
+    try:
+        text = Path(home or HOME, "status.env").read_text()
+    except OSError:
+        return DEFAULT_DAYS
+    for line in text.splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key.strip() == "QUARANTINE_DAYS":
+            try:
+                return max(1, int(value.strip()))
+            except ValueError:
+                break
+    return DEFAULT_DAYS
+
+
+def parse_time(value):
+    try:
+        t = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)
+
+
+class Entry:
+    """Eine Upload-Sitzung von OpenCloud mit Fund (scanResult) und Status failed."""
+
+    def __init__(self, info_path, info):
+        self.info_path = Path(info_path)
+        self.id = info.get("ID") or self.info_path.stem
+        self.blob = self.info_path.with_suffix("")
+        meta, storage = info.get("MetaData") or {}, info.get("Storage") or {}
+        self.meta, self.storage = meta, storage
+        self.user = storage.get("UserName") or storage.get("UserId") or "?"
+        self.user_id = storage.get("UserId", "")
+        self.filename = storage.get("NodeName") or meta.get("filename") or "?"
+        self.dir = storage.get("Dir") or meta.get("dir") or "."
+        self.space = storage.get("SpaceRoot", "")
+        self.size = int(info.get("Size") or 0)
+        self.finding = meta.get("scanResult", "")
+        self.status = meta.get("status", "")
+        self.replaced = storage.get("NodeExists") == "true"
+        scanned = parse_time(meta.get("scanDate", ""))
+        if scanned is None:
+            scanned = datetime.datetime.fromtimestamp(self.info_path.stat().st_mtime, datetime.timezone.utc)
+        self.time = scanned
+
+    @property
+    def path(self):
+        d = self.dir.strip("/")
+        return f"/{d}/{self.filename}" if d not in ("", ".") else f"/{self.filename}"
+
+    def as_dict(self, days=None):
+        d = {"id": self.id, "user": self.user, "user_id": self.user_id, "file": self.path, "size": self.size,
+             "finding": self.finding, "time": self.time.isoformat(), "replaced": self.replaced,
+             "space": self.space, "blob": str(self.blob)}
+        if days is not None:
+            d["expires"] = (self.time + datetime.timedelta(days=days)).isoformat()
+        return d
+
+
+def entries(data=None):
+    """Alle Uploads in Quarantäne, älteste zuerst. Nur Sitzungen mit Fund und Inhalt."""
+    uploads = Path(data or DATA, "uploads")
+    if not uploads.is_dir():
+        return []
+    found = []
+    for info_path in sorted(uploads.glob("*.info")):
+        try:
+            info = json.loads(info_path.read_text())
+            entry = Entry(info_path, info)
+        except (OSError, ValueError, TypeError):
+            continue
+        # Nur abgeschlossene Scans mit Fund (OpenCloud: status failed nach
+        # abort bzw. delete); Uploads in Bearbeitung haben keinen Fund
+        if entry.finding and entry.status == "failed" and entry.blob.is_file():
+            found.append(entry)
+    found.sort(key=lambda e: e.time)
+    return found
+
+
+def find(ident, data=None):
+    ident = ident.strip()
+    if len(ident) < 4:
+        raise Error("ID zu kurz (mindestens 4 Zeichen, siehe havora-cloud quarantine list)")
+    matches = [e for e in entries(data) if e.id.startswith(ident)]
+    if not matches:
+        raise Error(f"kein Upload in Quarantäne mit ID {ident} (havora-cloud quarantine list)")
+    if len(matches) > 1:
+        raise Error(f"ID {ident} nicht eindeutig: " + ", ".join(e.id for e in matches))
+    return matches[0]
+
+
+def journal(message):
+    """Ins Journal (SYSLOG_IDENTIFIER=havora-cloud-quarantine) und auf stderr."""
+    print(message, file=sys.stderr)
+    try:
+        subprocess.run(["logger", "-t", TAG, "-p", "user.notice", "--", message], check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+
+
+def describe(e):
+    return f"{e.path} von {e.user} (Upload {e.id}, Fund {e.finding}, {e.size} Byte)"
+
+
+def discard(e, reason):
+    """Inhalt und Beschreibung der Upload-Sitzung entfernen (wie opencloud storage-users uploads sessions --clean)."""
+    for p in (e.blob, e.info_path):
+        try:
+            p.unlink()
+        except FileNotFoundError:
+            pass
+    journal(f"verworfen ({reason}): {describe(e)}")
+
+
+def space_root(space_id, data=None):
+    """Verzeichnis des Space mit dieser ID (posix-Treiber: users/<name>, projects/<id>)."""
+    root = Path(data or DATA)
+    candidates = []
+    for base in ("users", "projects"):
+        d = root / base
+        if d.is_dir():
+            candidates += [p for p in d.iterdir() if p.is_dir()]
+    for p in candidates:
+        if xattr(p, XATTR_SPACE) == space_id and xattr(p, XATTR_ID) == space_id:
+            return p
+    return None
+
+
+def xattr(path, name):
+    try:
+        return os.getxattr(path, name).decode()
+    except OSError:
+        return None
+
+
+def free_name(directory, name):
+    """name, falls frei, sonst „<name> (freigegeben)“, „… (freigegeben 2)“ vor der Endung."""
+    if not (directory / name).exists():
+        return name
+    stem, dot, ext = name.rpartition(".")
+    if not stem:
+        stem, dot, ext = name, "", ""
+    for n in range(1, 1000):
+        suffix = " (freigegeben)" if n == 1 else f" (freigegeben {n})"
+        candidate = f"{stem}{suffix}{dot}{ext}"
+        if not (directory / candidate).exists():
+            return candidate
+    raise Error(f"kein freier Name für {name} in {directory}")
+
+
+def target_for(e, data=None):
+    """(Verzeichnis, Name) für die Freigabe: Ordner des Uploads im Space, sonst die Wurzel des Space."""
+    root = space_root(e.space, data)
+    if root is None:
+        raise Error(f"Space {e.space} von {e.user} nicht gefunden (gelöscht?); Freigabe nicht möglich")
+    directory = root
+    rel = e.dir.strip("/")
+    if rel not in ("", "."):
+        candidate = (root / rel).resolve()
+        if candidate.is_dir() and candidate.is_relative_to(root.resolve()):
+            directory = candidate
+    if "/" in e.filename or e.filename in ("", ".", ".."):
+        raise Error(f"ungültiger Dateiname {e.filename!r}")
+    return directory, free_name(directory, e.filename)
+
+
+def release(e, data=None):
+    """Upload in den Ordner des Nutzers legen. OpenCloud übernimmt die Datei beim nächsten Auflisten
+    des Ordners (posix-Treiber: Assimilation) ohne erneuten Virenscan."""
+    directory, name = target_for(e, data)
+    target = directory / name
+    st = directory.stat()
+    # Gleiches Dataset (cloud/data): umbenennen statt kopieren
+    os.rename(e.blob, target)
+    os.chown(target, st.st_uid, st.st_gid)
+    os.chmod(target, 0o644)
+    mtime = e.meta.get("mtime", "")
+    try:
+        sec, _, nsec = mtime.partition(".")
+        os.utime(target, ns=(int(sec) * 10**9 + int((nsec or "0")[:9].ljust(9, "0")),) * 2)
+    except ValueError:
+        pass
+    try:
+        e.info_path.unlink()
+    except FileNotFoundError:
+        pass
+    rel = target.relative_to(space_root(e.space, data))
+    journal(f"freigegeben durch Admin ({os.environ.get('SUDO_USER') or os.environ.get('USER') or 'root'}): "
+            f"{describe(e)} → /{rel}")
+    return rel
+
+
+def confirm(question, word, assume_yes):
+    if assume_yes:
+        return True
+    if not sys.stdin.isatty():
+        raise Error("Rückfrage nicht möglich (keine Konsole); mit --yes bestätigen")
+    answer = input(f"{question} Zur Bestätigung „{word}“ eingeben: ")
+    return answer.strip() == word
+
+
+def fmt_time(t):
+    return t.astimezone().strftime("%Y-%m-%d %H:%M")
+
+
+def cmd_list(args):
+    days = quarantine_days()
+    found = entries()
+    if args.json:
+        print(json.dumps([e.as_dict(days) for e in found], ensure_ascii=False, indent=1))
+        return 0
+    if not found:
+        print("Keine Dateien in Quarantäne.")
+        return 0
+    rows = [("ID", "Zeit", "Nutzer", "Datei", "Fund")]
+    rows += [(e.id[:SHORT], fmt_time(e.time), e.user, e.path, e.finding) for e in found]
+    widths = [max(len(r[i]) for r in rows) for i in range(4)]
+    for r in rows:
+        print("  ".join(c.ljust(w) for c, w in zip(r, widths)) + "  " + r[4])
+    print(f"\n{len(found)} Datei(en) in Quarantäne; endgültig verworfen nach {days} Tagen "
+          "(cloud.antivirus.quarantine_days). Details: havora-cloud quarantine show <ID>")
+    return 0
+
+
+def cmd_show(args):
+    e = find(args.id)
+    days = quarantine_days()
+    if args.json:
+        print(json.dumps(e.as_dict(days), ensure_ascii=False, indent=1))
+        return 0
+    expires = e.time + datetime.timedelta(days=days)
+    lines = [("Upload", e.id), ("Nutzer", f"{e.user} ({e.user_id})"), ("Datei", e.path),
+             ("Art", "neue Fassung einer vorhandenen Datei (vorige Fassung bleibt)" if e.replaced else "neue Datei"),
+             ("Größe", f"{e.size} Byte"), ("Fund", e.finding), ("Erkannt", fmt_time(e.time)),
+             ("Verworfen ab", fmt_time(expires) + f" ({days} Tage)"), ("Inhalt", str(e.blob)),
+             ("Beschreibung", str(e.info_path))]
+    for k, v in lines:
+        print(f"{k + ':':14}{v}")
+    return 0
+
+
+def cmd_release(args):
+    e = find(args.id)
+    print(f"WARNUNG: {e.path} von {e.user} wurde als Schadsoftware erkannt (Fund: {e.finding}).\n"
+          "Nur freigeben, wenn sicher ist, dass es ein Fehlalarm ist. Die Datei wird ohne erneuten\n"
+          "Virenscan in die Dateiablage des Nutzers gelegt (in den Ordner des Uploads, bei\n"
+          "gleichem Namen mit dem Zusatz „(freigegeben)“) und ist dann für alle abrufbar, mit\n"
+          "denen der Ordner geteilt ist.", file=sys.stderr)
+    if not confirm("Freigeben?", "freigeben", args.yes):
+        print("Abgebrochen, nichts geändert.", file=sys.stderr)
+        return 1
+    rel = release(e)
+    print(f"Freigegeben: /{rel} in der Dateiablage von {e.user} (erscheint beim nächsten Öffnen des Ordners).")
+    return 0
+
+
+def cmd_delete(args):
+    e = find(args.id)
+    if not confirm(f"{e.path} von {e.user} (Fund: {e.finding}) endgültig verwerfen?", "verwerfen", args.yes):
+        print("Abgebrochen, nichts geändert.", file=sys.stderr)
+        return 1
+    discard(e, "durch Admin")
+    print(f"Verworfen: {e.path} von {e.user}.")
+    return 0
+
+
+def cmd_expire(args):
+    days = quarantine_days()
+    now = parse_time(args.now) if args.now else datetime.datetime.now(datetime.timezone.utc)
+    if now is None:
+        raise Error(f"--now: ungültige Zeit {args.now!r} (ISO 8601)")
+    limit = now - datetime.timedelta(days=days)
+    count = 0
+    for e in entries():
+        if e.time <= limit:
+            discard(e, f"Aufbewahrung von {days} Tagen abgelaufen")
+            count += 1
+    left = len(entries())
+    print(f"{count} Datei(en) nach {days} Tagen verworfen, {left} weiter in Quarantäne.")
+    return 0
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="havora-cloud", description="Hilfsbefehle des Moduls cloud (Havora Workspace)")
+    sub = p.add_subparsers(dest="command", required=True)
+    q = sub.add_parser("quarantine", help="infizierte Uploads in Quarantäne verwalten")
+    qs = q.add_subparsers(dest="action", required=True)
+    s = qs.add_parser("list", help="Uploads in Quarantäne (Nutzer, Datei, Zeit, Fund)")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_list)
+    s = qs.add_parser("show", help="Einzelheiten zu einem Upload")
+    s.add_argument("id")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_show)
+    s = qs.add_parser("release", help="Upload nach Prüfung freigeben (ohne erneuten Scan)")
+    s.add_argument("id")
+    s.add_argument("--yes", action="store_true", help="ohne Rückfrage")
+    s.set_defaults(fn=cmd_release)
+    s = qs.add_parser("delete", help="Upload endgültig verwerfen")
+    s.add_argument("id")
+    s.add_argument("--yes", action="store_true", help="ohne Rückfrage")
+    s.set_defaults(fn=cmd_delete)
+    s = qs.add_parser("expire", help="nach cloud.antivirus.quarantine_days verwerfen")
+    s.add_argument("--now", help=argparse.SUPPRESS)
+    s.set_defaults(fn=cmd_expire)
+    args = p.parse_args(argv)
+    try:
+        return args.fn(args)
+    except Error as e:
+        print(f"havora-cloud: {e}", file=sys.stderr)
+        return 1
+    except PermissionError as e:
+        print(f"havora-cloud: keine Berechtigung ({e}); als root aufrufen", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

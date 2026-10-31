@@ -6,19 +6,26 @@ module.yaml: status_checks. Liest die Adressen aus $HAVORA_HOME/status.env
 und fragt nur lesend: OpenCloud direkt (127.0.0.1:9200/status.php) und
 über havora-proxy (https://cloud.<domain>/status.php), die WOPI-Discovery
 von Collabora direkt und über den Proxy, ob OpenCloud Collabora als App
-anbietet (/app/list) und ob der Virenscan bereit ist (127.0.0.1:9277/readyz
-von havora-cloud-antivirus: NATS und clamd erreichbar). Ausgabe im Format
+anbietet (/app/list), ob der Virenscan bereit ist (127.0.0.1:9277/readyz
+von havora-cloud-antivirus: NATS und clamd erreichbar) und wie viele
+infizierte Uploads in Quarantäne liegen (havora-cloud quarantine, liest
+die Upload-Sitzungen von OpenCloud unter data/uploads). Ausgabe im Format
 des Checkmk-Local-Checks ohne Präfix.
 """
+import datetime
 import json
 import os
 import socket
 import ssl
 import sys
 import http.client
+import importlib.machinery
+import importlib.util
 from pathlib import Path
 
 HOME = Path(os.environ.get("HAVORA_HOME", "/srv/hv/cloud"))
+# Quarantäne: dieselbe Logik wie der Befehl havora-cloud
+CLOUD_BIN = Path(os.environ.get("HAVORA_CLOUD_BIN", "/usr/sbin/havora-cloud"))
 TIMEOUT = 8
 
 
@@ -57,6 +64,8 @@ def check(name, fn):
         state, text = fn()
     except (OSError, ValueError, http.client.HTTPException, ssl.SSLError) as e:
         state, text = 2, f"nicht erreichbar: {e}"
+    except ImportError as e:
+        state, text = 3, f"nicht prüfbar: {e}"
     print(f'{state} "{name}" - {text}')
 
 
@@ -108,9 +117,37 @@ def antivirus(s):
         detail = " ".join(body.decode(errors="replace").split())[:200]
         return 2, (f"Virenscan nicht bereit (HTTP {status}{': ' + detail if detail else ''}): clamd von "
                    "havora-antivirus bzw. NATS nicht erreichbar, neue Uploads bleiben in Bearbeitung")
-    handling = {"delete": "werden gelöscht", "abort": "werden zurückgehalten (cloud.antivirus.infected_files: abort)"}
+    handling = {"delete": "werden gelöscht (cloud.antivirus.infected_files: delete)",
+                "abort": "kommen in Quarantäne"}
     return 0, ("Uploads werden über clamd (havora-antivirus) geprüft, infizierte Dateien "
-               + handling.get(s.get("INFECTED_FILES", "delete"), s.get("INFECTED_FILES", "")))
+               + handling.get(s.get("INFECTED_FILES", "abort"), s.get("INFECTED_FILES", "")))
+
+
+def load_cloud():
+    loader = importlib.machinery.SourceFileLoader("havora_cloud", str(CLOUD_BIN))
+    spec = importlib.util.spec_from_loader("havora_cloud", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def quarantine(s):
+    """WARN, solange infizierte Uploads in Quarantäne liegen: Der Admin soll entscheiden."""
+    cloud = load_cloud()
+    days = cloud.quarantine_days(HOME)
+    found = cloud.entries(Path(os.environ.get("HAVORA_CLOUD_DATA", str(HOME / "data"))))
+    if not found:
+        if s.get("INFECTED_FILES", "abort") == "delete":
+            return 0, "leer: infizierte Uploads werden sofort gelöscht (cloud.antivirus.infected_files: delete)"
+        return 0, f"keine Dateien in Quarantäne (Aufbewahrung {days} Tage)"
+    oldest = found[0]
+    expires = (oldest.time + datetime.timedelta(days=days)).astimezone().strftime("%Y-%m-%d")
+    users = sorted({e.user for e in found})
+    n = len(found)
+    return 1, (f"{n} {'Datei' if n == 1 else 'Dateien'} in Quarantäne (Nutzer: {', '.join(users)}; "
+               f"Funde: {', '.join(sorted({e.finding for e in found}))}): prüfen mit havora-cloud quarantine "
+               f"list, freigeben (release) oder verwerfen (delete); sonst endgültig verworfen nach {days} Tagen, "
+               f"die älteste am {expires}")
 
 
 def main():
@@ -135,6 +172,8 @@ def main():
         # Kein WARN: Die Entscheidung über den Virenscanner mahnt havora-antivirus an
         print('0 "Virenscan Dateiablage" - aus: havora-antivirus nicht aktiv (fehlt bzw. antivirus.enabled: '
               'false), Uploads werden nicht auf Schadsoftware geprüft')
+    # Auch ohne Virenscan: Was noch in Quarantäne liegt, bleibt sichtbar
+    check("Quarantäne Dateiablage", lambda: quarantine(s))
     return 0
 
 

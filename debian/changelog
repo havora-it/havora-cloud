@@ -1,3 +1,22 @@
+havora-cloud (0.3.0) unstable; urgency=medium
+
+  * Infizierte Uploads kommen in Quarantäne statt gelöscht zu werden:
+    cloud.antivirus.infected_files: abort ist Standard, delete bleibt
+    wählbar. OpenCloud gibt den Upload nie frei und behält ihn im eigenen
+    Upload-Bereich (cloud/data, uploads/); keine eigene Kopie.
+  * Neuer Befehl havora-cloud quarantine list|show|release|delete|expire
+    (man havora-cloud): Liste mit Nutzer, Datei, Zeit und Fund; Freigabe
+    nach Warnung und Bestätigung ohne erneuten Scan in den Ordner des
+    Uploads; endgültig verwerfen. Jede Aktion im Journal
+    (havora-cloud-quarantine).
+  * Aufbewahrung cloud.antivirus.quarantine_days (Standard 30), danach
+    verwirft havora-cloud-quarantine.timer (täglich, von havora apply
+    aktiviert) die Uploads mit Eintrag im Journal.
+  * havora status: „Quarantäne Dateiablage“ mit WARN und Anzahl, solange
+    Uploads in Quarantäne liegen.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sat, 31 Oct 2026 12:00:00 +0100
+
 havora-cloud (0.2.0) unstable; urgency=medium
 
   * Virenscan hochgeladener Dateien über havora-antivirus, nur solange es
