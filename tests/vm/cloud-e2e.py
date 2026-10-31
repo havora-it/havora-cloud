@@ -12,6 +12,7 @@ Aufruf: cloud-e2e.py <schritt> [optionen], Schritte siehe main().
 Ausgaben ohne Passwörter und Tokens.
 """
 import base64
+import datetime
 import hashlib
 import http.client
 import importlib.util
@@ -23,6 +24,7 @@ import secrets
 import socket
 import ssl
 import struct
+import subprocess
 import sys
 import time
 import urllib.parse
@@ -287,9 +289,26 @@ def step_files(user="e2e-bert"):
 
 # --- Virenscan (havora-antivirus) -------------------------------------------
 
+def in_space(name):
+    """Dateien dieses Namens in den Spaces (ohne den Upload-Bereich von OpenCloud)."""
+    return [p for p in Path("/srv/hv/cloud/data").rglob(name) if "uploads" not in p.relative_to(
+        "/srv/hv/cloud/data").parts[:1]]
+
+
+def in_uploads(name):
+    """Upload-Sitzungen von OpenCloud (Quarantäne) für diesen Dateinamen."""
+    found = []
+    for info in Path("/srv/hv/cloud/data/uploads").glob("*.info"):
+        data = json.loads(info.read_text())
+        if data.get("Storage", {}).get("NodeName") == name:
+            found.append(data)
+    return found
+
+
 def step_virus(user="e2e-bert", mode="on"):
-    """mode on: EICAR wird nach dem Scan gelöscht, eine saubere Datei geht durch.
-    mode off: kein Virenscan, beide Dateien sind sofort wieder abrufbar."""
+    """mode on: EICAR kommt nach dem Scan in Quarantäne (für den Nutzer nicht abrufbar), eine
+    saubere Datei geht durch. mode delete: EICAR wird gelöscht. mode off: kein Virenscan, beide
+    Dateien sind sofort wieder abrufbar."""
     b, _ = login(user)
     name = f"eicar-{secrets.token_hex(3)}.com"
     clean_name = f"sauber-{secrets.token_hex(3)}.txt"
@@ -314,20 +333,255 @@ def step_virus(user="e2e-bert", mode="on"):
     t = time.time()
     status, data = wait_ready(b, name)
     if status != 404:
-        fail(f"EICAR {name} nach dem Scan: HTTP {status} {data[:100]!r}, erwartet 404 (gelöscht)")
+        fail(f"EICAR {name} nach dem Scan: HTTP {status} {data[:100]!r}, erwartet 404 (nicht freigegeben)")
     took = time.time() - t
     status, _, _ = webdav(b, "PROPFIND", name, None, {"Depth": "0"})
     if status != 404:
         fail(f"PROPFIND {name}: HTTP {status}, erwartet 404")
-    left = [str(p) for p in Path("/srv/hv/cloud").rglob(name)]
-    if left:
-        fail(f"EICAR liegt noch auf dem Dataset: {left}")
-    print(f"OK EICAR {name}: direkt nach dem PUT HTTP {first} (425 = in Bearbeitung), nach {took:.1f} s "
-          "gelöscht (GET/PROPFIND 404, nicht mehr unter /srv/hv/cloud)")
+    if in_space(name):
+        fail(f"EICAR liegt in einem Space: {in_space(name)}")
+    held = in_uploads(name)
+    if mode == "delete":
+        if held or [str(p) for p in Path("/srv/hv/cloud").rglob(name)]:
+            fail(f"EICAR {name} nicht gelöscht (Upload-Sitzung bzw. Datei noch da)")
+        print(f"OK EICAR {name}: direkt nach dem PUT HTTP {first} (425 = in Bearbeitung), nach {took:.1f} s "
+              "gelöscht (GET/PROPFIND 404, auch keine Upload-Sitzung mehr)")
+    else:
+        # Fund und Status schreibt OpenCloud kurz nach dem Ergebnis in die Sitzung
+        deadline = time.time() + 30
+        while not (held and held[0]["MetaData"].get("scanResult")) and time.time() < deadline:
+            time.sleep(1)
+            held = in_uploads(name)
+        if len(held) != 1 or not held[0]["MetaData"].get("scanResult") or held[0]["MetaData"].get("status") != "failed":
+            fail(f"EICAR {name} nicht in Quarantäne: {[h.get('MetaData') for h in held]}")
+        blob = Path("/srv/hv/cloud/data/uploads") / held[0]["ID"]
+        if blob.read_bytes() != EICAR:
+            fail(f"Inhalt in Quarantäne ({blob}) weicht ab")
+        print(f"OK EICAR {name}: direkt nach dem PUT HTTP {first} (425 = in Bearbeitung), nach {took:.1f} s "
+              f"GET/PROPFIND 404, in keinem Space; in Quarantäne als Upload {held[0]['ID']} "
+              f"(Fund {held[0]['MetaData']['scanResult']}, Status failed)")
     status, data = wait_ready(b, clean_name)
     if status != 200 or data != clean:
         fail(f"saubere Datei {clean_name}: HTTP {status}, Inhalt {'gleich' if data == clean else 'anders'}")
     print(f"OK saubere Datei {clean_name} ({len(clean)} Byte) nach dem Scan abrufbar, Inhalt gleich")
+    if mode == "on":
+        notified(b, name)
+        save(last_eicar=name)
+
+
+def notified(b, name, seconds=60):
+    """Benachrichtigung „Virus gefunden“ für den Nutzer (Dienst userlog, Glocke in der Web-Oberfläche)."""
+    deadline = time.time() + seconds
+    while True:
+        status, _, data = b.request("GET", f"https://{host('cloud')}/ocs/v2.php/apps/notifications/api/v1/"
+                                    "notifications?format=json")
+        text = data.decode(errors="replace")
+        hit = [n for n in (json.loads(data).get("ocs", {}).get("data") or [] if status == 200 else [])
+               if name in json.dumps(n, ensure_ascii=False)]
+        if hit:
+            n = hit[0]
+            print(f"OK Benachrichtigung an den Nutzer: „{n.get('subject')}“ – „{n.get('message')}“")
+            return n
+        if time.time() > deadline:
+            fail(f"keine Benachrichtigung zu {name}: HTTP {status} {text[:300]}")
+        time.sleep(2)
+
+
+# --- Quarantäne (havora-cloud quarantine) ------------------------------------
+
+def cli(*args, check=True, stdin=None):
+    r = subprocess.run(["havora-cloud", "quarantine", *args], capture_output=True, text=True,
+                       stdin=stdin if stdin is not None else subprocess.DEVNULL, timeout=120)
+    if check and r.returncode != 0:
+        fail(f"havora-cloud quarantine {' '.join(args)}: rc {r.returncode} {r.stdout} {r.stderr}")
+    return r
+
+
+def quarantined():
+    return json.loads(cli("list", "--json").stdout)
+
+
+def entry_for(name):
+    hits = [e for e in quarantined() if e["file"].endswith("/" + name)]
+    if len(hits) != 1:
+        fail(f"{name}: {len(hits)} Einträge in havora-cloud quarantine list")
+    return hits[0]
+
+
+def status_line():
+    out = subprocess.run(["/usr/lib/check_mk_agent/local/havora"], capture_output=True, text=True,
+                         timeout=120).stdout
+    lines = [x for x in out.splitlines() if "Quarantäne Dateiablage" in x]
+    if len(lines) != 1:
+        fail(f"havora status: keine Zeile „Quarantäne Dateiablage“ ({len(lines)})")
+    return lines[0]
+
+
+def journal_has(text):
+    out = subprocess.run(["journalctl", "-q", "-t", "havora-cloud-quarantine", "--since", "-30min"],
+                         capture_output=True, text=True, timeout=60).stdout
+    if text not in out:
+        fail(f"Journal (havora-cloud-quarantine) ohne „{text}“: {out[-500:]}")
+
+
+def upload_eicar(b, path):
+    status, _, data = webdav(b, "PUT", path, EICAR)
+    if status not in (201, 204):
+        fail(f"PUT {path}: HTTP {status} {data[:200]!r}")
+    status, data = wait_ready(b, path)
+    return status, data
+
+
+def wait_quarantined(name, seconds=60):
+    deadline = time.time() + seconds
+    while True:
+        hits = [e for e in quarantined() if e["file"].endswith("/" + name)]
+        if hits or time.time() > deadline:
+            return entry_for(name)
+        time.sleep(1)
+
+
+def step_quarantine(action, user="e2e-bert"):
+    """Quarantäne über havora-cloud quarantine (als root auf dem Server):
+    list-delete: EICAR in Quarantäne, list und Status WARN mit Anzahl, delete verwirft endgültig.
+    release: EICAR in einem Ordner und als neue Fassung einer sauberen Datei, Freigabe nur mit
+      Bestätigung, danach für den Nutzer abrufbar (Ordner, Name mit Zusatz „(freigegeben)“).
+    expire: Ablauf der Aufbewahrung mit simulierter Zeit (--now).
+    keep: EICAR in Quarantäne lassen (vor dem Neustart).
+    after-reboot: der Eintrag von keep ist noch da, Status WARN, dann verwerfen.
+    clear: alles verwerfen (nach anderen Prüfungen mit EICAR)."""
+    if action == "clear":
+        found = quarantined()
+        for e in found:
+            cli("delete", e["id"], "--yes")
+        if quarantined():
+            fail("Quarantäne nicht leer")
+        print(f"OK Quarantäne geleert ({len(found)} verworfen)")
+        return
+    if action == "after-reboot":
+        name = state()["kept"]
+        e = entry_for(name)
+        line = status_line()
+        if not line.startswith('1 "Havora Quarantäne Dateiablage" - 1 Datei in Quarantäne'):
+            fail(f"Status nach Neustart: {line}")
+        cli("delete", e["id"][:8], "--yes")
+        if quarantined() or Path(e["blob"]).exists():
+            fail("nach delete noch in Quarantäne")
+        print(f"OK nach dem Neustart: {name} weiter in Quarantäne (Status WARN), danach verworfen")
+        return
+    b, _ = login(user)
+    if action == "list-delete":
+        before = len(quarantined())
+        name = f"eicar-{secrets.token_hex(3)}.com"
+        status, _ = upload_eicar(b, name)
+        if status != 404:
+            fail(f"GET {name}: HTTP {status}, erwartet 404")
+        e = wait_quarantined(name)
+        if e["user"] != user or not e["finding"] or e["file"] != f"/{name}":
+            fail(f"Eintrag: {e}")
+        out = cli("list").stdout
+        if not all(x in out for x in (e["id"][:8], user, f"/{name}", e["finding"])):
+            fail(f"list: {out}")
+        line = status_line()
+        n = before + 1
+        want = f'1 "Havora Quarantäne Dateiablage" - {n} {"Datei" if n == 1 else "Dateien"} in Quarantäne (Nutzer: {user}'
+        if not line.startswith(want):
+            fail(f"Status: {line}")
+        print(f"OK list: {e['id'][:8]} {user} /{name} {e['finding']} {e['time']}")
+        print(f"OK Status: {line}")
+        show = cli("show", e["id"][:8]).stdout
+        if "Fund:" not in show or name not in show:
+            fail(f"show: {show}")
+        r = cli("delete", e["id"][:8], check=False)
+        if r.returncode == 0 or not Path(e["blob"]).exists():
+            fail("delete ohne Bestätigung (keine Konsole, ohne --yes) hat verworfen")
+        cli("delete", e["id"][:8], "--yes")
+        if [x for x in quarantined() if x["id"] == e["id"]] or Path(e["blob"]).exists() or in_uploads(name):
+            fail("nach delete noch in Quarantäne")
+        journal_has(f"verworfen (durch Admin): /{name} von {user}")
+        status, _ = wait_ready(b, name)
+        if status != 404:
+            fail(f"nach delete: GET {name} HTTP {status}")
+        line = status_line()
+        if before == 0 and not line.startswith('0 "Havora Quarantäne Dateiablage" - keine Dateien in Quarantäne'):
+            fail(f"Status nach delete: {line}")
+        print(f"OK delete: ohne --yes und ohne Konsole abgelehnt, mit --yes verworfen (Inhalt und Sitzung weg, "
+              f"Journal), Status danach: {line}")
+    elif action == "release":
+        folder = f"Quarantäne-Test-{secrets.token_hex(2)}"
+        status, _, _ = webdav(b, "MKCOL", folder)
+        if status != 201:
+            fail(f"MKCOL {folder}: HTTP {status}")
+        name = f"eicar-{secrets.token_hex(3)}.com"
+        status, _ = upload_eicar(b, f"{folder}/{name}")
+        if status != 404:
+            fail(f"GET {folder}/{name}: HTTP {status}, erwartet 404")
+        # Neue Fassung einer vorhandenen Datei: Die vorige bleibt abrufbar
+        report = f"bericht-{secrets.token_hex(2)}.txt"
+        original = b"Bericht, sauber " + secrets.token_hex(8).encode()
+        webdav(b, "PUT", f"{folder}/{report}", original)
+        status, data = wait_ready(b, f"{folder}/{report}")
+        if status != 200 or data != original:
+            fail(f"saubere Datei {report}: HTTP {status}")
+        status, data = upload_eicar(b, f"{folder}/{report}")
+        if status != 200 or data != original:
+            fail(f"nach EICAR als neue Fassung: GET {report} HTTP {status}, "
+                 f"{'vorige Fassung' if data == original else 'anderer Inhalt'}")
+        e1, e2 = wait_quarantined(name), wait_quarantined(report)
+        if e1["file"] != f"/{folder}/{name}" or not e2["replaced"]:
+            fail(f"Einträge: {e1} {e2}")
+        print(f"OK zwei EICAR in Quarantäne: /{folder}/{name} (neu) und /{folder}/{report} (neue Fassung; "
+              "die vorige Fassung bleibt abrufbar)")
+        r = cli("release", e1["id"][:8], check=False)
+        if r.returncode == 0 or "WARNUNG" not in r.stderr or not Path(e1["blob"]).exists():
+            fail(f"release ohne Bestätigung: rc {r.returncode} {r.stderr}")
+        warning = r.stderr.strip().splitlines()[0]
+        cli("release", e1["id"][:8], "--yes")
+        cli("release", e2["id"][:8], "--yes")
+        if quarantined():
+            fail(f"nach release noch in Quarantäne: {quarantined()}")
+        journal_has(f"freigegeben durch Admin (root): /{folder}/{name} von {user}")
+        # Der posix-Treiber übernimmt die Dateien beim Auflisten des Ordners
+        status, _, listing = webdav(b, "PROPFIND", folder, None, {"Depth": "1"})
+        text = urllib.parse.unquote(listing.decode(errors="replace"))
+        stem, ext = report.rsplit(".", 1)
+        released = f"{stem} (freigegeben).{ext}"
+        if status != 207 or name not in text or released not in text:
+            fail(f"PROPFIND {folder}: HTTP {status}, {name} bzw. {released} fehlen")
+        for path, want in ((f"{folder}/{name}", EICAR), (f"{folder}/{released}", EICAR),
+                           (f"{folder}/{report}", original)):
+            status, data = wait_ready(b, path, seconds=30)
+            if status != 200 or data != want:
+                fail(f"nach release: GET {path} HTTP {status}, Inhalt {'gleich' if data == want else 'anders'}")
+        status, _, _ = webdav(b, "DELETE", folder)
+        print(f"OK release: ohne Bestätigung abgelehnt („{warning}“), mit --yes freigegeben; der Nutzer "
+              f"sieht /{folder}/{name} und „{released}“ (Inhalt gleich), {report} behält die saubere Fassung")
+    elif action == "expire":
+        name = f"eicar-{secrets.token_hex(3)}.com"
+        upload_eicar(b, name)
+        e = wait_quarantined(name)
+        cli("expire")
+        if not Path(e["blob"]).exists():
+            fail("expire hat einen frischen Fund verworfen")
+        days = int(re.search(r"QUARANTINE_DAYS=(\d+)", Path("/srv/hv/cloud/status.env").read_text()).group(1))
+        found = datetime.datetime.fromisoformat(e["time"])
+        cli("expire", "--now", (found + datetime.timedelta(days=days, seconds=-60)).isoformat())
+        if not Path(e["blob"]).exists():
+            fail("expire hat vor Ablauf verworfen")
+        out = cli("expire", "--now", (found + datetime.timedelta(days=days, seconds=60)).isoformat()).stdout
+        if Path(e["blob"]).exists() or in_uploads(name):
+            fail(f"expire nach {days} Tagen: noch da ({out})")
+        journal_has(f"verworfen (Aufbewahrung von {days} Tagen abgelaufen): /{name} von {user}")
+        print(f"OK Aufbewahrung {days} Tage: jetzt und 1 min vor Ablauf behalten, 1 min danach verworfen "
+              f"(simulierte Zeit, Journal): {out.strip()}")
+    elif action == "keep":
+        name = f"eicar-{secrets.token_hex(3)}.com"
+        upload_eicar(b, name)
+        e = wait_quarantined(name)
+        save(kept=name)
+        print(f"OK {name} in Quarantäne ({e['id'][:8]}) für den Neustart")
+    else:
+        fail(f"unbekannte Aktion {action}")
 
 
 # --- Collabora (WOPI) ---------------------------------------------------------
@@ -513,7 +767,8 @@ def step_webfinger():
 
 def main():
     steps = {"login": step_login, "rights": step_rights, "files": step_files, "office": step_office,
-             "office-blocked": step_office_blocked, "webfinger": step_webfinger, "virus": step_virus}
+             "office-blocked": step_office_blocked, "webfinger": step_webfinger, "virus": step_virus,
+             "quarantine": step_quarantine}
     steps[sys.argv[1]](*sys.argv[2:])
 
 
