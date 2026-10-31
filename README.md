@@ -4,13 +4,13 @@ Repo `freehold-cloud` (interner Codename, siehe `freehold-docs/architektur/repos
 
 Dateiablage und Office im Browser von Havora Workspace, Modul `cloud` für `havora` (optional: `havora module enable cloud`). Grundlage sind OpenCloud (Image `havora-cloud/opencloud`) und Collabora Online (Image `havora-cloud/collabora`, Collabora Online Development Edition), beide unverändert aus `freehold-images`. Prototyp nach ADR 0024 (Dateien und Office: OpenCloud + Collabora, jeweils Community- und Bezahlfassung). „OpenCloud“ und „Collabora Online“ sind Marken ihrer Hersteller; havora-cloud ist von keinem der beiden.
 
-Stand 0.2.0:
+Stand 0.3.0:
 - OpenCloud läuft rootless im Container `havora-cloud-opencloud`, Collabora in `havora-cloud-collabora`, beide beim Dienstnutzer `hv-cloud`, nur auf `127.0.0.1:9200` bzw. `127.0.0.1:9980`.
 - Öffentlich unter `cloud.<domain>` (Dateiablage) und `office.<domain>` (Collabora) über havora-proxy.
 - Anmeldung nur per SSO über Authelia (havora-identity, 2FA Pflicht). Kein lokales Konto, kein Admin-Konto in OpenCloud, keine Anmeldung mit Passwort (WebDAV nur mit Token).
 - Konten entstehen bei der ersten Anmeldung eines AD-Nutzers aus den Claims, Rollen kommen aus seinen AD-Gruppen.
 - Collabora öffnet Dokumente per WOPI nur aus der Dateiablage; Admin-Konsole aus, REST-Schnittstellen am Proxy gesperrt.
-- Neue Uploads prüft clamd von havora-antivirus, solange es aktiv ist (Container `havora-cloud-antivirus`); infizierte Dateien werden gelöscht.
+- Neue Uploads prüft clamd von havora-antivirus, solange es aktiv ist (Container `havora-cloud-antivirus`); infizierte Dateien kommen in Quarantäne (`havora-cloud quarantine`, nach 30 Tagen verworfen).
 
 ## Was `havora apply` einrichtet
 
@@ -26,7 +26,8 @@ Stand 0.2.0:
 | Routen bei havora-proxy | `/etc/havora/proxy.d/cloud.caddy` |
 | Öffentliche OIDC-Clients `opencloud-web`, `-desktop`, `-android`, `-ios` (ohne Secret, PKCE; havora-core ≥ 0.10.1, havora-identity ≥ 0.7.0) | Konfiguration von havora-identity |
 | Anmeldung an der Registry des Herstellers (nur Bezahlfassungen) | `/srv/hv/cloud/.config/containers/auth.json` (0600) |
-| Dienste in `havora status`: „Dateiablage“, „Office“, „Office in der Dateiablage“, „Virenscan Dateiablage“ | `module/bin/status`, Adressen aus `/srv/hv/cloud/status.env` |
+| Dienste in `havora status`: „Dateiablage“, „Office“, „Office in der Dateiablage“, „Virenscan Dateiablage“, „Quarantäne Dateiablage“ | `module/bin/status`, Adressen aus `/srv/hv/cloud/status.env` |
+| Timer `havora-cloud-quarantine.timer` (täglich: abgelaufene Quarantäne verwerfen; aus dem Paket, aktiviert von `apply`) | `/usr/lib/systemd/system`, Befehl `/usr/sbin/havora-cloud` |
 
 Replikation (bashclub-zsync) und Update-Snapshots erfassen `cloud`, `cloud/data` und `cloud/state` mit; `havora snapshot` legt sie atomar zusammen an.
 
@@ -58,7 +59,8 @@ cloud:
   office:
     edition: code                # code | business | off; ohne Angabe bleibt Collabora aus
   antivirus:
-    infected_files: delete       # delete (Standard) | abort
+    infected_files: abort        # abort = Quarantäne (Standard) | delete
+    quarantine_days: 30          # Aufbewahrung in Quarantäne (1–365)
 ```
 
 - **Rollen:** OpenCloud vergibt die Rolle aus dem Claim `groups` von Authelia (`PROXY_ROLE_ASSIGNMENT_DRIVER=oidc`), die erste passende Gruppe gilt (Admin vor Space-Admin vor User). Wer in keiner der Gruppen ist, wird bei der Anmeldung abgewiesen. `Domain Users` steht seit havora-identity 0.7.0 für jeden AD-Nutzer im Claim (im AD die primäre Gruppe, nicht in `member`). Eine eigene Gruppe, etwa „Dateiablage“, beschränkt die Nutzung auf deren Mitglieder (Lizenzzählung bei Bezahlfassungen).
@@ -82,11 +84,37 @@ Aktiv, solange havora-antivirus läuft (`antivirus.enabled` nicht `false`); ein 
 - **Ablauf:** OpenCloud schickt jeden Upload durch die Nachbearbeitung `virusscan` (`POSTPROCESSING_STEPS`). Bis zum Ergebnis ist er in Bearbeitung und lässt sich nicht herunterladen (HTTP 425). Der Dienst `antivirus` von OpenCloud holt ihn vom Datenserver und schickt ihn per `INSTREAM` an clamd (`/run/havora-antivirus/clamd.sock`).
 - **Eigener Container** `havora-cloud-antivirus` (Image von OpenCloud, `opencloud antivirus server`) im Netz von `havora-cloud-opencloud` (`Network=havora-cloud-opencloud.container`: NATS und Datenserver auf dessen `127.0.0.1`), `BindsTo=` OpenCloud, dort `Wants=`. Grund: Erreicht der Dienst clamd beim Start nicht, beendet er sich mit `os.Exit` (OpenCloud 7.2, `services/antivirus/pkg/command/server.go`); im Prozess von OpenCloud (`OC_ADD_RUN_SERVICES=antivirus`, wie in opencloud-compose) fiele damit die ganze Dateiablage aus, z. B. nach einem Neustart, solange clamd noch Signaturen lädt. So startet nur der Scan-Container neu, bis clamd antwortet.
 - **Zugriff auf den Socket:** `hv-cloud` in `hv-av-scan` (module.yaml `groups`), Bind-Mount `/run/havora-antivirus:/run/clamav`, `--group-add=keep-groups` wie bei havora-mail. Nur dieser Container sieht den Socket.
-- **Infizierte Dateien: `delete` (Standard).** Der Upload wird sofort gelöscht und nie freigegeben; der Nutzer bekommt eine Benachrichtigung, im Journal (`CONTAINER_NAME=havora-cloud-antivirus`) stehen Datei, Nutzer, Fund und Ergebnis. Das ist das sicherste Verhalten ohne Handarbeit: `abort` hält die Datei ebenfalls zurück, lässt sie aber im Upload-Bereich (`cloud/state`, mit Snapshots und Replikation) liegen, bis ein Admin sie mit `opencloud storage-users uploads …` prüft und entfernt; das ist Handarbeit je Kunde und bleibt eine Option für Fehlalarme (`cloud.antivirus.infected_files: abort`). `continue` (Datei mit Markierung freigeben) wird nicht angeboten.
+- **Infizierte Dateien: Quarantäne (`abort`, Standard).** Der Upload wird nie freigegeben, siehe [Quarantäne](#quarantäne). `cloud.antivirus.infected_files: delete` löscht ihn stattdessen sofort und unwiederbringlich. Beide Male bekommt der Nutzer eine Benachrichtigung, im Journal (`CONTAINER_NAME=havora-cloud-antivirus`) stehen Datei, Nutzer, Fund und Ergebnis (`outcome abort` bzw. `delete`). `continue` (Datei mit Markierung freigeben) wird nicht angeboten.
 - **clamd nicht erreichbar:** Der Scan-Container startet neu (Healthcheck `/readyz`: NATS und clamd), Uploads warten. Fehler beim Scan wiederholt OpenCloud mit wachsendem Abstand (14 Versuche, ab 5 s, zusammen knapp einen Tag) und bricht danach ab (wie `abort`). Ungeprüft wird nichts freigegeben.
 - **Größe:** geprüft werden die ersten `antivirus.limits.max_file_size_mb` MB (Standard 100), größere Dateien nur bis dahin (`ANTIVIRUS_MAX_SCAN_SIZE_MODE=partial`, nicht `skip`). Die Grenze folgt `StreamMaxLength` von clamd: OpenCloud rechnet MB als 10^6 Byte, clamd M als 2^20, jeder Scan bleibt also darunter; sonst bräche clamd mit „INSTREAM size limit exceeded“ ab und der Upload hinge in den Wiederholungen. Der Scan streamt in Blöcken, der Container braucht wenig Speicher (`MemoryMax=256M`).
 - **Nicht geprüft** werden Dateien, die schon vor dem Einschalten da waren (OpenCloud 7.2 kennt keinen Scan auf Anforderung), und Dateien von 0 Byte.
 - **havora status** „Virenscan Dateiablage“: `127.0.0.1:9277/readyz` (PublishPort bei OpenCloud, nur Loopback); CRIT, wenn NATS oder clamd nicht erreichbar sind.
+
+## Quarantäne
+
+Geprüft am Quellcode von OpenCloud 7.2.4 (`services/antivirus`, `services/postprocessing`, reva `pkg/storage/pkg/decomposedfs`) und auf der VM.
+
+**Was bei `abort` passiert:** Der Dienst antivirus meldet den Fund mit `outcome abort`. Die Nachbearbeitung endet (`PostprocessingFinished`), der Speicher gibt den Upload nicht frei: Bei einer neuen Datei entfernt er den Eintrag aus dem Space, beim Überschreiben stellt er die vorige Fassung wieder her. Inhalt und Beschreibung der Upload-Sitzung bleiben im Upload-Bereich von OpenCloud: `/srv/hv/cloud/data/uploads/<id>` (Inhalt) und `<id>.info` (JSON mit Nutzer, Ordner, Dateiname, `scanResult` = Fund, `scanDate`, `status: failed`). Der Bereich gehört zum Dataset `cloud/data` (nicht `cloud/state`, wie es in 0.2.0 hier stand). OpenCloud räumt ihn nie selbst auf (kein Ablauf der Sitzungen) und übersteht damit Neustarts. Die Nachbearbeitung merkt sich den Upload als abgeschlossen.
+
+**Was der Nutzer sieht:** Direkt nach dem Hochladen „in Bearbeitung“ (WebDAV-GET 425), danach ist die Datei weg (404), beim Überschreiben bleibt die alte Fassung. Der Dienst userlog legt eine Benachrichtigung an (Glocke in der Web-Oberfläche, `/ocs/v2.php/apps/notifications/…`): „Virus gefunden – In <datei> wurde potenziell schädlicher Code gefunden. Das Hochladen wurde abgebrochen. Grund: <fund>“. Eine Mail verschickt OpenCloud dafür nicht (der Dienst notifications kennt das Ereignis nicht), Activity-Einträge gibt es auch keine. Desktop-Clients versuchen den Upload bei der nächsten Synchronisation womöglich erneut; jeder Versuch landet als eigener Eintrag in der Quarantäne (nicht geprüft).
+
+**Freigeben mit Mitteln von OpenCloud geht nicht:** `opencloud postprocessing resume` übergeht abgeschlossene Uploads, `restart` (bzw. `opencloud storage-users uploads sessions --id … --restart`) startet die Nachbearbeitung samt Virenscan neu, der denselben Fund wieder abweist; bei einer neuen Datei ist zudem der Eintrag im Space schon entfernt, sodass OpenCloud die Sitzung dann verwirft. Endgültig verwerfen kann OpenCloud selbst (`opencloud storage-users uploads sessions --id <id> --clean` löscht Inhalt und Beschreibung).
+
+**Deshalb `havora-cloud quarantine`** (`man havora-cloud`, als root), ohne eigene Kopie und ohne eigenes Dataset:
+
+| Befehl | Wirkung |
+|---|---|
+| `list [--json]` | Uploads mit Fund und Status `failed`: Kurz-ID, Zeit des Funds, Nutzer, Datei (Pfad im Space), Fund |
+| `show <id>` | Einzelheiten, Ablaufdatum, Pfade |
+| `release <id>` | Warnung und Rückfrage (Eingabe „freigeben“, ohne Konsole nur mit `--yes`). Die Datei wird ohne erneuten Scan in den Ordner des Uploads im Space verschoben (gleiches Dataset: `rename`, Besitzer wie der Ordner, 0644, Änderungszeit des Uploads), bei belegtem Namen als „<name> (freigegeben).<endung>“; gibt es den Ordner nicht mehr, in die Wurzel des Space. Der posix-Treiber übernimmt sie beim nächsten Auflisten des Ordners (Assimilation, ohne Nachbearbeitung), spätestens beim nächsten Start von OpenCloud; erst dann ändert sich das ETag, Sync-Clients sehen sie also, sobald jemand den Ordner geöffnet hat |
+| `delete <id>` | Rückfrage („verwerfen“ bzw. `--yes`), dann wie `--clean` |
+| `expire` | verwirft alles, dessen Fund älter als `cloud.antivirus.quarantine_days` ist; täglich über `havora-cloud-quarantine.timer` |
+
+Jede Freigabe und jedes Verwerfen steht im Journal: `journalctl -t havora-cloud-quarantine`. **havora status** „Quarantäne Dateiablage“: WARN mit Anzahl, Nutzern, Funden und dem Ablaufdatum des ältesten, solange etwas in Quarantäne liegt (auch bei abgeschaltetem Virenscan), sonst OK.
+
+**Aufbewahrung 30 Tage** (`cloud.antivirus.quarantine_days`, 1–365): lang genug, dass ein Nutzer einen Fehlalarm meldet und ein Admin auch nach Urlaub oder Krankheit entscheiden kann; kürzer brächte Zeitdruck ohne Gewinn, länger nur mehr Schadsoftware auf dem Server ohne Nutzen. Echte Funde braucht niemand länger.
+
+**Snapshots und Replikation:** Die Quarantäne liegt in `cloud/data` und damit in dessen Snapshots und in der Replikation (bashclub-zsync) wie jeder andere Upload: gespeichert, nie ausgeführt oder ausgeliefert. Nach `delete` bzw. Ablauf verschwindet sie aus älteren Snapshots erst mit deren Ablauf. Ein eigenes Dataset `cloud/quarantine` ohne Snapshots und Replikation hieße, die Sitzungen aus dem Upload-Bereich von OpenCloud zu verschieben; das ist nicht nötig, weil OpenCloud sie selbst sauber festhält.
 
 ## CrowdSec
 
