@@ -134,7 +134,7 @@ python3 ../freehold-ci/lint/quadlet-lint.py --dryrun module/quadlet
 
 ```
 tests/vm/eingabe.sh <arbeitsbereich> <eingabe>   # lokal: Pakete bauen (core, firewall, crowdsec, proxy, identity, antivirus, cloud)
-tests/vm/run-e2e.sh <eingabe> [--keep]           # auf dem Proxmox der Sandbox, VM 9285 (10.91.0.185), 16 GB RAM
+tests/vm/run-e2e.sh <eingabe> [--keep]           # auf dem Proxmox der Sandbox, VM 9285 (10.91.0.185), 16 GB RAM; VMID/IP/MAC/PORT übersteuerbar
 ```
 
 Aufbau wie havora-vault (Pebble, Knot, Namespace `extern` mit 192.0.2.7 als öffentlicher Client, Test-SMTP, AD-Nutzer mit TOTP). `tests/vm/cloud-e2e.py` prüft: Anmeldung per SSO (Passwort + TOTP, Code-Flow mit PKCE ohne Secret), Konto und Rolle aus der AD-Gruppe, Nicht-Admin ohne Admin-Rechte, WebDAV hoch/runter (auch 24 MiB), WebDAV ohne Token bzw. mit AD-Passwort abgewiesen, WebFinger für die Apps, docx über `/app/open` in Collabora öffnen, per WebSocket Text einfügen und speichern (PutFile) und das Ergebnis per WebDAV lesen, Admin-Konsole/Metriken/convert-to von außen 403, nmap von außen, Neustart mit Tang, Speicherverbrauch.
@@ -152,6 +152,14 @@ Aufbau wie havora-vault (Pebble, Knot, Namespace `extern` mit 192.0.2.7 als öff
 - EICAR per WebDAV (extern): direkt nach dem PUT 425 bzw. schon 404, danach gelöscht (GET/PROPFIND 404, nicht mehr unter `/srv/hv/cloud`), Fund im Journal (`infected`, `outcome delete`). Eine saubere Datei geht durch; 24 MiB hoch und runter samt Scan in etwa 2 s.
 - `antivirus.enabled: false`: `validate` meldet nur `HINWEIS cloud/antivirus`, keine WARNUNG zu cloud. `apply` entfernt den Container und `virusscan`, der Status bleibt grün („Virenscan Dateiablage“ 0, „aus“), Uploads sind sofort abrufbar, `apply -n` leer. Wieder eingeschaltet: healthy, EICAR wieder gelöscht.
 - Neustart mit Tang: alle drei Container healthy, Status grün, EICAR wird gelöscht, eine saubere Datei geht durch. Speicher des Scan-Containers 39–52 MiB.
+
+**VM-Test Quarantäne** (havora-cloud 0.3.0, VM 9288, 2026-10-31) ✅ 80 Prüfungen, 0 Fehler; Minimalausstattung plus havora-antivirus 0.3.1 und havora-cloud, sonst `main`:
+- EICAR per WebDAV (extern): GET/PROPFIND 404, in keinem Space, als Upload-Sitzung mit Fund und Status `failed` unter `cloud/data/uploads`, Journal `outcome abort`; Benachrichtigung „Virus gefunden … Das Hochladen wurde abgebrochen. Grund: Eicar-Test-Signature“. Saubere Datei geht durch.
+- `list` zeigt Kurz-ID, Nutzer, Datei, Zeit und Fund; Status „Quarantäne Dateiablage“ WARN „1 Datei in Quarantäne …“. `delete` ohne `--yes` und ohne Konsole abgelehnt, mit `--yes` verworfen (Inhalt und Sitzung weg, Journal), Status danach OK.
+- `release` mit echtem EICAR (geht, weil die Freigabe nicht neu scannt): ohne Bestätigung abgelehnt, mit `--yes` freigegeben; eine neue Datei im Ordner und eine neue Fassung einer sauberen Datei (die saubere Fassung bleibt, die freigegebene heißt „… (freigegeben).txt“), beide nach dem Auflisten des Ordners für den Nutzer abrufbar, Inhalt gleich.
+- Ablauf: `expire` jetzt und 1 min vor Ablauf behält den Fund, `--now` 1 min nach 30 Tagen verwirft ihn (Journal); `havora-cloud-quarantine.service` läuft durch, Timer aktiv, `apply -n` leer.
+- `infected_files: delete`: EICAR gelöscht (auch keine Upload-Sitzung), Status „leer: … sofort gelöscht“; zurück auf `abort` healthy.
+- Neustart mit Tang: Eintrag in Quarantäne bleibt erhalten, Status WARN, danach verworfen und grün; neuer EICAR kommt wieder in Quarantäne.
 
 **Speicher** (MemoryCurrent der Units; VM mit 16 GB, gesamt inkl. ARC):
 
