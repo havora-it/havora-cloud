@@ -192,11 +192,18 @@
           "properties": {
             "infected_files": {
               "enum": [
-                "delete",
-                "abort"
+                "abort",
+                "delete"
               ],
-              "default": "delete",
-              "description": "Umgang mit infizierten Uploads. delete (Standard): sofort löschen, der Nutzer bekommt eine Benachrichtigung, im Journal stehen Datei, Nutzer und Fund. abort: nicht freigeben, aber im Upload-Bereich von OpenCloud (cloud/state) aufheben, bis ein Admin sie per opencloud storage-users uploads … prüft und entfernt (Handarbeit, deshalb nicht Standard). continue (Datei trotz Fund freigeben) wird bewusst nicht angeboten."
+              "default": "abort",
+              "description": "Umgang mit infizierten Uploads. abort (Standard): Quarantäne. OpenCloud gibt den Upload nie frei (keine Datei in der Dateiablage, beim Überschreiben bleibt die vorige Fassung) und hält ihn im eigenen Upload-Bereich (cloud/data, uploads/) fest; havora status warnt, havora-cloud quarantine list|show|release|delete verwaltet ihn, nach quarantine_days wird er endgültig verworfen. delete: sofort löschen, nicht wiederherstellbar. Beide Male bekommt der Nutzer eine Benachrichtigung in der Dateiablage, im Journal stehen Datei, Nutzer und Fund. continue (Datei trotz Fund freigeben) wird bewusst nicht angeboten."
+            },
+            "quarantine_days": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 365,
+              "default": 30,
+              "description": "Tage, die ein infizierter Upload in Quarantäne bleibt (infected_files: abort), bevor havora-cloud-quarantine.timer ihn endgültig verwirft (mit Eintrag im Journal). 30 reichen, damit Nutzer einen Fehlalarm melden und ein Admin ihn auch nach Urlaub oder Krankheit prüfen kann."
             }
           }
         }
