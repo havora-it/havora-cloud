@@ -114,6 +114,26 @@ notices:
 status_checks:
   # Dateiablage, Office, WOPI und Virenscan (bin/status)
   - run: bin/status
+# Kacheln im Dashboard start.<domain>/portal/ (havora-proxy >= 0.17.0,
+# Modulvertrag portal ab havora-core 0.61.0)
+portal:
+  - id: dateien
+    title: {de: Dateien und Office, en: Files and office}
+    description:
+      de: Dateien ablegen, teilen und gemeinsam bearbeiten
+      en: Store, share and edit files together
+    host: cloud
+    icon: files
+    order: 20
+  - id: desktop
+    section: apps
+    title: OpenCloud Desktop
+    description:
+      de: Dateien mit dem Computer abgleichen
+      en: Sync files with your computer
+    url: https://github.com/opencloud-eu/desktop/releases
+    icon: download
+    order: 20
 files:
   # Einstellungen von OpenCloud als Umgebung (OIDC, Rollen, Speicherorte,
   # Collabora, SMTP); enthält das SMTP-Passwort, deshalb 0600
