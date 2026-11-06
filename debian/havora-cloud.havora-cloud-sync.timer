@@ -1,0 +1,12 @@
+[Unit]
+Description=Havora Workspace: App-Tokens gesperrter AD-Konten regelmäßig löschen
+
+[Timer]
+OnActiveSec=1min
+OnBootSec=5min
+# 15 min: gesperrte AD-Konten verlieren ihre App-Tokens bald (ADR 0034)
+OnUnitActiveSec=15min
+Unit=havora-cloud-sync.service
+
+[Install]
+WantedBy=timers.target

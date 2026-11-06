@@ -1,3 +1,16 @@
+havora-cloud (0.6.0) unstable; urgency=medium
+
+  * App-Tokens gesperrter AD-Konten löschen (ADR 0034, A7/A8): bin/sync
+    (havora-cloud-sync.timer, alle 15 min, root) liest die Nutzerkonten aus
+    dem AD und löscht für jedes gesperrte Konto alle App-Tokens in
+    OpenCloud (WebDAV, Sync mit Token). Ohne Admin-Konto: kurzlebiges Token
+    per opencloud auth-app create im Container, damit GET/DELETE
+    /auth-app/tokens. Gesperrte Konten werden 24 Stunden lang bei jedem
+    Lauf geprüft. Konto und Dateien bleiben unverändert.
+  * havora status: neuer Dienst „Dateiablage Abgleich“.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Fri, 06 Nov 2026 16:00:00 +0100
+
 havora-cloud (0.5.0) unstable; urgency=medium
 
   * Kacheln für das Dashboard unter start.<domain> (Modulvertrag portal,

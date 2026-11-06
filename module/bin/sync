@@ -1,0 +1,242 @@
+#!/usr/bin/python3 -I
+"""App-Tokens gesperrter AD-Konten in OpenCloud löschen (havora-cloud-sync.service, root).
+
+OpenCloud kennt das AD nicht: Ein im AD gesperrtes Konto meldet sich bei
+Authelia nicht mehr an, App-Tokens (WebDAV, Desktop-Sync mit Token) blieben
+aber gültig. Dieser Abgleich (ADR 0034, A7/A8) liest alle Nutzerkonten aus
+dem AD und löscht für jedes gesperrte Konto alle App-Tokens in OpenCloud:
+
+1. `opencloud auth-app create --user-name <name> --expiration 5m` im
+   Container (die CLI meldet sich mit dem Dienstkonto von OpenCloud an und
+   stellt ein kurzlebiges Token für den Nutzer aus; ohne Admin-Konto),
+2. mit diesem Token GET /auth-app/tokens und DELETE je Token über
+   127.0.0.1:9200 (das eigene Token zuletzt).
+
+Ein Konto, das OpenCloud nicht kennt (nie angemeldet), wird übergangen.
+Gesperrte Konten prüft der Abgleich 24 Stunden lang bei jedem Lauf (eine
+noch offene Sitzung könnte in der Zeit ein Token anlegen), danach nicht
+mehr; wird das Konto freigegeben und wieder gesperrt, beginnt die Frist neu.
+Gelöschte Tokens kommen bei einer Freigabe nicht zurück. Konto und Dateien
+bleiben unverändert. Ist das AD nicht lesbar, ändert der Lauf nichts.
+
+Ergebnis in /srv/hv/cloud/.sync/state.json (nur Anzahlen).
+
+Aufruf: sync
+Umgebung für Tests: HAVORA_SAMBA_EXEC, HAVORA_CLOUD_HOME, HAVORA_CLOUD_URL
+(Standard http://127.0.0.1:9200), HAVORA_CLOUD_EXEC (ersetzt „podman exec“
+beim Dienstnutzer), HAVORA_CLOUD_NOW (Unix-Zeit).
+"""
+import base64
+import datetime
+import json
+import os
+import pwd
+import re
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+HOME = Path(os.environ.get("HAVORA_CLOUD_HOME", "/srv/hv/cloud"))
+STATE_DIR = HOME / ".sync"
+URL = os.environ.get("HAVORA_CLOUD_URL", "http://127.0.0.1:9200")
+SAMBA_EXEC = os.environ.get("HAVORA_SAMBA_EXEC", "/usr/sbin/havora-samba-exec")
+SAM = "/var/lib/samba/private/sam.ldb"
+USER = "hv-cloud"
+CONTAINER = "havora-cloud-opencloud"
+# Normale Nutzerkonten im AD; Bit 2 von userAccountControl: gesperrt
+NORMAL_USER = "(sAMAccountType=805306368)"
+UF_ACCOUNTDISABLE = 0x2
+# So lange nach der Sperre prüft der Abgleich ein Konto bei jedem Lauf
+WATCH = datetime.timedelta(hours=24)
+
+
+class SyncError(Exception):
+    pass
+
+
+def now():
+    forced = os.environ.get("HAVORA_CLOUD_NOW")
+    if forced:
+        return datetime.datetime.fromtimestamp(float(forced), datetime.timezone.utc)
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def parse_ldif(text):
+    """Einträge als Liste von {attribut klein: [werte]} (Base64 dekodiert, Umbrüche zusammengefügt)."""
+    lines = []
+    for line in text.splitlines():
+        if line.startswith(" ") and lines:
+            lines[-1] += line[1:]
+        else:
+            lines.append(line)
+    entries, entry = [], None
+    for line in lines:
+        if line.startswith("#") or ":" not in line:
+            continue
+        key, _, value = line.partition(":")
+        if value.startswith(": "):
+            value = base64.b64decode(value[2:]).decode(errors="replace")
+        else:
+            value = value.strip()
+        key = key.lower()
+        if key == "dn":
+            entry = {}
+            entries.append(entry)
+        elif entry is not None:
+            entry.setdefault(key, []).append(value)
+    return entries
+
+
+def ad_accounts():
+    """Nutzerkonten im AD: {nutzername: gesperrt}."""
+    try:
+        out = subprocess.run([SAMBA_EXEC, "ldbsearch", "-H", SAM, NORMAL_USER, "sAMAccountName",
+                              "userAccountControl"], capture_output=True, text=True, timeout=120,
+                             stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise SyncError(f"AD nicht lesbar: {e}") from e
+    if out.returncode != 0:
+        raise SyncError(f"AD nicht lesbar: {(out.stderr or out.stdout).strip()[:300]}")
+    accounts = {}
+    for entry in parse_ldif(out.stdout):
+        name = (entry.get("samaccountname") or [""])[0]
+        if not name:
+            continue
+        try:
+            uac = int((entry.get("useraccountcontrol") or ["0"])[0])
+        except ValueError:
+            uac = 0
+        accounts[name] = bool(uac & UF_ACCOUNTDISABLE)
+    return accounts
+
+
+def opencloud(*args):
+    """Befehl im Container von OpenCloud (als hv-cloud)."""
+    forced = os.environ.get("HAVORA_CLOUD_EXEC")
+    if forced:
+        cmd = [forced, *args]
+    else:
+        uid = pwd.getpwnam(USER).pw_uid
+        # Ohne den Session-Bus fällt Podman auf cgroupfs zurück, und exec
+        # scheitert an den Rechten der cgroup des Dienste-Managers
+        cmd = ["runuser", "-u", USER, "--", "env", f"XDG_RUNTIME_DIR=/run/user/{uid}",
+               f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus", "podman", "exec", CONTAINER, *args]
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL, cwd="/")
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise SyncError(f"opencloud {' '.join(args[:2])}: {e}") from e
+
+
+def short_token(username):
+    """Kurzlebiges App-Token für den Nutzer; None, wenn OpenCloud ihn nicht kennt."""
+    done = opencloud("opencloud", "auth-app", "create", "--user-name", username, "--expiration", "5m")
+    if done.returncode != 0:
+        text = " ".join((done.stderr or done.stdout).split())
+        if "user not found" in text:
+            return None
+        raise SyncError(f"auth-app create für {username}: {text[:300]}")
+    match = re.search(r"^\s*token:\s*(.+?)\s*$", done.stdout, re.M)
+    if not match:
+        raise SyncError(f"auth-app create für {username}: kein Token in der Ausgabe")
+    return match.group(1)
+
+
+def api(method, path, username, token):
+    auth = base64.b64encode(f"{username}:{token}".encode()).decode()
+    request = urllib.request.Request(f"{URL}{path}", method=method, headers={"Authorization": f"Basic {auth}"})
+    # Ohne Proxy aus der Umgebung (http_proxy gilt nicht für 127.0.0.1)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=60) as response:
+            body = response.read()
+    except (OSError, urllib.error.URLError) as e:
+        raise SyncError(f"{method} {path} für {username}: {e}") from e
+    return json.loads(body) if body.strip() else None
+
+
+def revoke(username):
+    """Alle App-Tokens des Nutzers löschen; Anzahl ohne das eigene oder None (unbekannt)."""
+    start = now().replace(microsecond=0) - datetime.timedelta(seconds=2)
+    token = short_token(username)
+    if token is None:
+        return None
+    listed = api("GET", "/auth-app/tokens", username, token) or []
+    # Das eigene Token zuletzt löschen, sonst gelten die weiteren Aufrufe
+    # nicht mehr. Die Liste nennt nur IDs: Es ist das jüngste Token der CLI
+    # mit 5 Minuten Laufzeit, ausgestellt seit Beginn dieses Schritts
+    own = max((t for t in listed if is_own(t, start)), key=lambda t: t.get("created_date") or "", default=None)
+    for entry in [t for t in listed if t is not own] + ([own] if own else []):
+        api("DELETE", "/auth-app/tokens?" + urllib.parse.urlencode({"token": entry["token"]}), username, token)
+    return len(listed) - (1 if own else 0)
+
+
+def is_own(entry, start):
+    try:
+        created = datetime.datetime.fromisoformat(entry["created_date"].replace("Z", "+00:00"))
+        expires = datetime.datetime.fromisoformat(entry["expiration_date"].replace("Z", "+00:00"))
+    except (KeyError, AttributeError, ValueError):
+        return False
+    return (entry.get("label") == "Generated via CLI" and created >= start
+            and expires - created <= datetime.timedelta(minutes=5, seconds=5))
+
+
+def read_json(path):
+    try:
+        return json.loads(path.read_text())
+    except FileNotFoundError:
+        return None
+
+
+def write_json(path, data):
+    STATE_DIR.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(STATE_DIR, 0o700)
+    tmp = path.with_suffix(".neu")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+
+
+def sync():
+    accounts = ad_accounts()
+    current = now()
+    since = read_json(STATE_DIR / "disabled.json") or {}
+    # Gesperrt seit: neu gesperrte ab jetzt, freigegebene und gelöschte heraus
+    since = {name: since.get(name, current.isoformat(timespec="seconds"))
+             for name, disabled in accounts.items() if disabled}
+    report = {"revoked": {}, "unknown": [], "watching": []}
+    for name, first in sorted(since.items()):
+        if current - datetime.datetime.fromisoformat(first) > WATCH:
+            continue
+        report["watching"].append(name)
+        count = revoke(name)
+        if count is None:
+            report["unknown"].append(name)
+        elif count:
+            report["revoked"][name] = count
+    write_json(STATE_DIR / "disabled.json", since)
+    return report
+
+
+def main(argv):
+    if len(argv) != 1:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    stamp = now().isoformat(timespec="seconds")
+    try:
+        report = sync()
+    except (SyncError, OSError, KeyError, ValueError) as e:
+        write_json(STATE_DIR / "state.json", {"time": stamp, "ok": False, "error": str(e)})
+        print(f"havora-cloud sync: {e}", file=sys.stderr)
+        return 1
+    write_json(STATE_DIR / "state.json", {"time": stamp, "ok": True, **report})
+    revoked = ", ".join(f"{n} ({c})" for n, c in report["revoked"].items()) or "keine"
+    print(f"Dateiablage: gesperrte AD-Konten geprüft: {len(report['watching'])}; App-Tokens gelöscht: {revoked}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

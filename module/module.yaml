@@ -191,3 +191,6 @@ enable:
   # endgültig verwerfen (havora-cloud quarantine expire, täglich). Immer,
   # auch ohne Virenscan: Was noch in Quarantäne liegt, läuft trotzdem ab
   - havora-cloud-quarantine.timer
+  # App-Tokens gesperrter AD-Konten löschen (bin/sync, alle 15 min, root;
+  # ADR 0034, A7/A8)
+  - havora-cloud-sync.timer
