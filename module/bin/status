@@ -150,6 +150,26 @@ def quarantine(s):
                f"die älteste am {expires}")
 
 
+def sync_state():
+    """Letzter Lauf von bin/sync (App-Tokens gesperrter AD-Konten, ADR 0034)."""
+    path = HOME / ".sync" / "state.json"
+    try:
+        state = json.loads(path.read_text())
+    except FileNotFoundError:
+        return 0, "noch kein Lauf (havora-cloud-sync.timer)"
+    if not state.get("ok"):
+        return 1, (f"letzter Lauf gescheitert: {' '.join(str(state.get('error', '?')).split())}; App-Tokens "
+                   "gesperrter AD-Konten bleiben gültig (journalctl -u havora-cloud-sync)")
+    when = datetime.datetime.fromisoformat(state["time"])
+    forced = os.environ.get("HAVORA_CLOUD_NOW")
+    current = (datetime.datetime.fromtimestamp(float(forced), datetime.timezone.utc) if forced
+               else datetime.datetime.now(datetime.timezone.utc))
+    age = int((current - when).total_seconds() // 60)
+    if age > 60:
+        return 1, f"letzter erfolgreicher Lauf vor {age} min (systemctl status havora-cloud-sync.timer)"
+    return 0, f"App-Tokens gesperrter AD-Konten abgeglichen, letzter Lauf vor {max(0, age)} min"
+
+
 def main():
     try:
         s = settings()
@@ -174,6 +194,7 @@ def main():
               'false), Uploads werden nicht auf Schadsoftware geprüft')
     # Auch ohne Virenscan: Was noch in Quarantäne liegt, bleibt sichtbar
     check("Quarantäne Dateiablage", lambda: quarantine(s))
+    check("Dateiablage Abgleich", sync_state)
     return 0
 
 

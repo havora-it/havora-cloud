@@ -546,7 +546,7 @@ def test_quarantine_days_in_status_env():
 
 
 def test_quarantine_timer():
-    assert META["enable"] == ["havora-cloud-quarantine.timer"]
+    assert META["enable"] == ["havora-cloud-quarantine.timer", "havora-cloud-sync.timer"]
     timer = (ROOT / "debian" / "havora-cloud.havora-cloud-quarantine.timer").read_text()
     service = (ROOT / "debian" / "havora-cloud.havora-cloud-quarantine.service").read_text()
     assert "OnCalendar=daily" in timer and "Persistent=true" in timer
@@ -566,12 +566,12 @@ def test_status_antivirus(tmp_path):
         assert s["ANTIVIRUS"] == ("on" if active else "off") and s["INFECTED_FILES"] == "abort"
     out = subprocess.run([sys.executable, str(MODULE / "bin" / "status")], capture_output=True, text=True,
                          env={"HAVORA_HOME": str(tmp_path)}, timeout=60)
-    assert out.stdout.splitlines()[-2].startswith('0 "Virenscan Dateiablage" - aus: havora-antivirus nicht aktiv')
+    assert out.stdout.splitlines()[-3].startswith('0 "Virenscan Dateiablage" - aus: havora-antivirus nicht aktiv')
     (tmp_path / "status.env").write_text(render("status.env.j2", CONFIG))
     out = subprocess.run([sys.executable, str(MODULE / "bin" / "status")], capture_output=True, text=True,
                          env={"HAVORA_HOME": str(tmp_path)}, timeout=60)
     # Ohne laufenden Dienst: CRIT
-    assert re.fullmatch(r'2 "Virenscan Dateiablage" - nicht erreichbar: .*', out.stdout.splitlines()[-2])
+    assert re.fullmatch(r'2 "Virenscan Dateiablage" - nicht erreichbar: .*', out.stdout.splitlines()[-3])
     status.get = lambda host, path, port=None, tls=False: (200, b"ok")
     assert status.antivirus(status.settings()) == (
         0, "Uploads werden über clamd (havora-antivirus) geprüft, infizierte Dateien kommen in Quarantäne")
