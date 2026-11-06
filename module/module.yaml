@@ -115,7 +115,7 @@ status_checks:
   # Dateiablage, Office, WOPI und Virenscan (bin/status)
   - run: bin/status
 # Kacheln im Dashboard start.<domain>/portal/ (havora-proxy >= 0.17.0,
-# Modulvertrag portal ab havora-core 0.66.0)
+# Modulvertrag portal ab havora-core 0.67.0)
 portal:
   - id: dateien
     title: {de: Dateien und Office, en: Files and office}
