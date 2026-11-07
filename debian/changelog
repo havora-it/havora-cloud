@@ -1,3 +1,20 @@
+havora-cloud (0.6.1) unstable; urgency=medium
+
+  * Abgleich (Timer, root): Zustand in ~/.sync über havora.safefs
+    (havora-core >= 0.79.0). .sync gehört root (0700), Dateien werden atomar
+    mit zufälliger Temp-Datei geschrieben, ohne Symlinks zu folgen; bisher
+    folgten mkdir, chmod und die Temp-Datei *.neu (O_TRUNC ohne O_NOFOLLOW)
+    einem Symlink, den der Dienstnutzer in seinem Home anlegen kann.
+    Gelesen werden nur Dateien von root (keine untergeschobenen Zustände).
+  * quarantine release (root): Blob und Zielordner über havora.safefs; nur
+    eine reguläre Datei wird freigegeben (bisher folgten chown und chmod
+    einem Symlink, den hv-cloud an die Stelle des Blobs legen kann).
+    quarantine expire/delete löschen über havora.safefs.
+  * Tests: Angriffstests mit Symlinks (als root im CI-Container); die CI
+    holt dafür freehold-core (HAVORA_CORE_SRC).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sat, 07 Nov 2026 19:20:09 +0100
+
 havora-cloud (0.6.0) unstable; urgency=medium
 
   * App-Tokens gesperrter AD-Konten löschen (ADR 0034, A7/A8): bin/sync
