@@ -110,13 +110,13 @@ def run(setup, anna=514, now=NOW):
     fake, tmp = setup
     (tmp / "ldif").write_text(LDIF.format(anna=anna))
     env = dict(os.environ, HAVORA_SAMBA_EXEC=str(tmp / "samba"), HAVORA_CLOUD_EXEC=str(tmp / "exec"),
-               HAVORA_CLOUD_HOME=str(tmp / "home"), HAVORA_CLOUD_URL=fake.url, HAVORA_CLOUD_NOW=str(now.timestamp()),
+               HAVORA_CLOUD_HOME=str(tmp / "home"), HAVORA_CLOUD_STATE=str(tmp / "state"), HAVORA_CLOUD_URL=fake.url, HAVORA_CLOUD_NOW=str(now.timestamp()),
                LDIF=str(tmp / "ldif"), LOG=str(tmp / "log"))
     return subprocess.run([str(SYNC)], capture_output=True, text=True, env=env, timeout=60)
 
 
 def state(tmp, name):
-    return json.loads((tmp / "home" / ".sync" / name).read_text())
+    return json.loads((tmp / "state" / name).read_text())
 
 
 def test_revokes_tokens_own_last(setup):
@@ -132,7 +132,8 @@ def test_revokes_tokens_own_last(setup):
     assert result["ok"] and result["revoked"] == {"anna": 2} and result["unknown"] == ["nie.angemeldet"]
     assert "anna (2)" in done.stdout
     assert set(state(tmp, "disabled.json")) == {"anna", "nie.angemeldet"}
-    assert oct((tmp / "home" / ".sync").stat().st_mode & 0o777) == "0o700"
+    assert oct((tmp / "state").stat().st_mode & 0o777) == "0o700"
+    assert not (tmp / "home" / ".sync").exists()
 
 
 def test_watch_window_and_reenable(setup):
@@ -173,9 +174,8 @@ def test_status_line(tmp_path, monkeypatch):
     spec = importlib.util.spec_from_loader("cloud_status_sync", loader)
     mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)
-    mod.HOME = tmp_path
-    (tmp_path / ".sync").mkdir()
-    path = tmp_path / ".sync" / "state.json"
+    mod.STATE_DIR = tmp_path
+    path = tmp_path / "state.json"
     assert mod.sync_state()[0] == 0
     path.write_text(json.dumps({"time": NOW.isoformat(), "ok": True}))
     monkeypatch.setenv("HAVORA_CLOUD_NOW", str((NOW + datetime.timedelta(minutes=10)).timestamp()))

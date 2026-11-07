@@ -1,3 +1,20 @@
+havora-cloud (0.7.0) unstable; urgency=medium
+
+  * Zustand des Abgleichs (disabled.json, state.json) zieht aus dem Home des
+    Dienstnutzers (/srv/hv/cloud/.sync) nach /var/lib/havora-cloud (root,
+    0700, StateDirectory der Unit havora-cloud-sync.service), wie bei
+    havora-chat und havora-meet. Lesen und Schreiben über havora.safefs,
+    gelesen werden weiter nur Dateien von root.
+  * Umzug beim ersten Lauf nach dem Update: Der alte Zustand wird nur
+    übernommen, wenn .sync root gehört, für andere nicht beschreibbar ist und
+    nur reguläre Dateien von root (ein harter Link, gültiges JSON) enthält;
+    sonst wird er verworfen (der Abgleich prüft gesperrte Konten dann neu).
+    Der alte Ort wird in jedem Fall per Deskriptor entfernt, ohne Symlinks zu
+    folgen.
+  * bin/status liest den Zustand aus /var/lib/havora-cloud.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sun, 08 Nov 2026 10:00:00 +0100
+
 havora-cloud (0.6.1) unstable; urgency=medium
 
   * Abgleich (Timer, root): Zustand in ~/.sync über havora.safefs
