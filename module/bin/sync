@@ -210,7 +210,7 @@ def write_json(path, data):
     safefs.write_file(str(path), json.dumps(data, ensure_ascii=False, indent=2), 0o600, 0, 0)
 
 
-# --- Umzug des Zustands aus dem Home (bis havora-cloud 0.6.1: ~/.sync) -------------------
+# --- Umzug des Zustands aus dem Home (bis havora-cloud 0.6.1: ~/.sync)
 # Der alte Ort liegt im Home des Dienstnutzers: Er kann dort Einträge durch
 # Symlinks ersetzen oder eigene Dateien unterschieben. Übernommen wird nur ein
 # Verzeichnis, das root gehört und für andere nicht beschreibbar ist, mit
@@ -257,7 +257,7 @@ def migrate_state(old, place):
     except FileNotFoundError:
         return None
     except (safefs.SafeFsError, NotADirectoryError) as e:
-        # .sync ist ein Symlink bzw. keine Verzeichnis: nur den Eintrag entfernen
+        # .sync ist ein Symlink bzw. kein Verzeichnis: nur den Eintrag entfernen
         safefs.unlink(old, missing_ok=True)
         return f"verworfen: {e}"
     with d:
@@ -272,7 +272,7 @@ def migrate_state(old, place):
                     json.loads(data)
                 except ValueError:
                     continue
-                safefs.write_file(str(target), data, 0o600, 0, 0)
+                safefs.write_file(str(target), data, 0o600, 0, 0, parents=True, parent_mode=0o700)
         _clear(d)
     safefs.rmdir(old)
     return "übernommen" if reason is None else f"verworfen: {reason}"
