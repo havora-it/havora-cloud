@@ -219,7 +219,8 @@ def status_lines(tmp_path, infected="abort", antivirus="on"):
         "CLOUD_HOST=cloud.muster.de\nOFFICE_HOST=office.muster.de\nOFFICE_EDITION=off\nCLOUD_EDITION=community\n"
         f"ANTIVIRUS={antivirus}\nINFECTED_FILES={infected}\nQUARANTINE_DAYS=30\n")
     out = subprocess.run([sys.executable, str(STATUS)], capture_output=True, text=True, timeout=60,
-                         env={"HAVORA_HOME": str(tmp_path), "HAVORA_CLOUD_BIN": str(BIN)})
+                         env={"HAVORA_HOME": str(tmp_path), "HAVORA_CLOUD_BIN": str(BIN),
+                              "HAVORA_CORE_LIB": os.environ.get("HAVORA_CORE_LIB", "/usr/share/havora-core")})
     assert out.returncode == 0
     return [line for line in out.stdout.splitlines() if '"Quarantäne Dateiablage"' in line]
 
@@ -246,3 +247,43 @@ def test_status_quarantine_without_command(tmp_path):
                          env={"HAVORA_HOME": str(tmp_path), "HAVORA_CLOUD_BIN": str(tmp_path / "fehlt")})
     line = [x for x in out.stdout.splitlines() if "Quarantäne" in x][0]
     assert line.startswith('2 "Quarantäne Dateiablage" - nicht erreichbar') or line.startswith("3 ")
+
+
+# --- Angriffe über Symlinks (havora.safefs): release läuft als root, die
+# Daten gehören hv-cloud. Nur als root aussagekräftig (CI-Container).
+ATTACKER = 65534  # nobody
+needs_root = pytest.mark.skipif(os.geteuid() != 0, reason="Angriffstest braucht root (Container)")
+
+
+def hand_over(data):
+    for p in [data, *data.rglob("*")]:
+        os.chown(p, ATTACKER, ATTACKER, follow_symlinks=False)
+
+
+@needs_root
+def test_release_blob_symlink(qa, tmp_path):
+    victim = tmp_path / "victim"
+    victim.write_text("GEHEIM")
+    session(qa.DATA, "11111111-aaaa")
+    blob = qa.DATA / "uploads" / "11111111-aaaa"
+    blob.unlink()
+    blob.symlink_to(victim)
+    hand_over(qa.DATA)
+    with pytest.raises(Exception, match="Symlink"):
+        qa.release(qa.find("11111111"))
+    st = victim.stat()
+    assert victim.read_text() == "GEHEIM" and (st.st_uid, st.st_mode & 0o777) == (0, 0o644)
+    assert not (qa.space / "eicar.com").exists()
+
+
+@needs_root
+def test_release_and_expire_in_foreign_tree(qa):
+    session(qa.DATA, "11111111-aaaa", directory="/Ordner")
+    session(qa.DATA, "22222222-bbbb", scanned="2026-01-01T10:00:00Z")
+    hand_over(qa.DATA)
+    qa.release(qa.find("11111111"))
+    target = qa.space / "Ordner" / "eicar.com"
+    st = target.stat()
+    assert (st.st_uid, st.st_mode & 0o777) == (ATTACKER, 0o644) and st.st_mtime_ns == 1790000000250000000
+    qa.discard(qa.find("22222222"), "Test")
+    assert not list((qa.DATA / "uploads").iterdir())

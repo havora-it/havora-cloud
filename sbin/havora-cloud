@@ -22,9 +22,15 @@ import argparse
 import datetime
 import json
 import os
+import stat
 import subprocess
 import sys
 from pathlib import Path
+
+# havora.safefs aus havora-core (>= 0.79.0): data/ gehört hv-cloud, der dort
+# Einträge durch Symlinks ersetzen kann; safefs folgt ihnen nicht
+sys.path.insert(0, os.environ.get("HAVORA_CORE_LIB", "/usr/share/havora-core"))
+from havora import safefs  # noqa: E402
 
 HOME = Path(os.environ.get("HAVORA_HOME", "/srv/hv/cloud"))
 # Wurzel des posix-Treibers (STORAGE_USERS_POSIX_ROOT=/data im Container)
@@ -151,10 +157,7 @@ def describe(e):
 def discard(e, reason):
     """Inhalt und Beschreibung der Upload-Sitzung entfernen (wie opencloud storage-users uploads sessions --clean)."""
     for p in (e.blob, e.info_path):
-        try:
-            p.unlink()
-        except FileNotFoundError:
-            pass
+        safefs.unlink(str(p), missing_ok=True)
     journal(f"verworfen ({reason}): {describe(e)}")
 
 
@@ -215,21 +218,25 @@ def release(e, data=None):
     des Ordners (posix-Treiber: Assimilation) ohne erneuten Virenscan."""
     directory, name = target_for(e, data)
     target = directory / name
-    st = directory.stat()
-    # Gleiches Dataset (cloud/data): umbenennen statt kopieren
-    os.rename(e.blob, target)
-    os.chown(target, st.st_uid, st.st_gid)
-    os.chmod(target, 0o644)
-    mtime = e.meta.get("mtime", "")
-    try:
-        sec, _, nsec = mtime.partition(".")
-        os.utime(target, ns=(int(sec) * 10**9 + int((nsec or "0")[:9].ljust(9, "0")),) * 2)
-    except ValueError:
-        pass
-    try:
-        e.info_path.unlink()
-    except FileNotFoundError:
-        pass
+    with safefs.opendir(str(e.blob.parent)) as src, safefs.opendir(str(directory)) as dst:
+        # Der Blob gehört hv-cloud: nur eine reguläre Datei freigeben, nie
+        # einen Symlink (chown danach träfe sonst dessen Ziel)
+        blob = os.stat(e.blob.name, dir_fd=src.fd, follow_symlinks=False)
+        if not stat.S_ISREG(blob.st_mode):
+            raise Error(f"{e.blob}: keine reguläre Datei (Symlink?), Freigabe abgelehnt")
+        st = os.fstat(dst.fd)
+        # Gleiches Dataset (cloud/data): umbenennen statt kopieren
+        os.rename(e.blob.name, name, src_dir_fd=src.fd, dst_dir_fd=dst.fd)
+        dst.chown(name, st.st_uid, st.st_gid)
+        dst.chmod(name, 0o644)
+        mtime = e.meta.get("mtime", "")
+        try:
+            sec, _, nsec = mtime.partition(".")
+            os.utime(name, ns=(int(sec) * 10**9 + int((nsec or "0")[:9].ljust(9, "0")),) * 2, dir_fd=dst.fd,
+                     follow_symlinks=False)
+        except ValueError:
+            pass
+    safefs.unlink(str(e.info_path), missing_ok=True)
     rel = target.relative_to(space_root(e.space, data))
     journal(f"freigegeben durch Admin ({os.environ.get('SUDO_USER') or os.environ.get('USER') or 'root'}): "
             f"{describe(e)} → /{rel}")
@@ -352,7 +359,7 @@ def main(argv=None):
     args = p.parse_args(argv)
     try:
         return args.fn(args)
-    except Error as e:
+    except (Error, safefs.SafeFsError) as e:
         print(f"havora-cloud: {e}", file=sys.stderr)
         return 1
     except PermissionError as e:
