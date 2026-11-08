@@ -24,6 +24,8 @@ import importlib.util
 from pathlib import Path
 
 HOME = Path(os.environ.get("HAVORA_HOME", "/srv/hv/cloud"))
+# Zustand von bin/sync (root, 0700)
+STATE_DIR = Path(os.environ.get("HAVORA_CLOUD_STATE", "/var/lib/havora-cloud"))
 # Quarantäne: dieselbe Logik wie der Befehl havora-cloud
 CLOUD_BIN = Path(os.environ.get("HAVORA_CLOUD_BIN", "/usr/sbin/havora-cloud"))
 TIMEOUT = 8
@@ -152,7 +154,7 @@ def quarantine(s):
 
 def sync_state():
     """Letzter Lauf von bin/sync (App-Tokens gesperrter AD-Konten, ADR 0034)."""
-    path = HOME / ".sync" / "state.json"
+    path = STATE_DIR / "state.json"
     try:
         state = json.loads(path.read_text())
     except FileNotFoundError:

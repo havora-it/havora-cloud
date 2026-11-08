@@ -14,3 +14,6 @@ TimeoutStartSec=600
 # noch einmal statt erst mit dem nächsten Timer-Lauf
 Restart=on-failure
 RestartSec=1min
+# Zustand von bin/sync (bis 0.6.1 unter /srv/hv/cloud/.sync)
+StateDirectory=havora-cloud
+StateDirectoryMode=0700
