@@ -167,6 +167,14 @@ def test_module_yaml_against_core_schema_shape():
                               "restart"}
 
 
+def test_oidc_app_lifespans():
+    """Apps (Desktop, Android, iOS): Refresh-Token 90 Tage; die Web-Oberfläche bleibt bei den Vorgaben."""
+    clients = {c["id"]: c for c in META["oidc_clients"]}
+    for cid in ("opencloud-desktop", "opencloud-android", "opencloud-ios"):
+        assert clients[cid]["lifespans"] == {"refresh_token": "90d"}
+    assert "lifespans" not in clients["opencloud-web"]
+
+
 def test_oidc_clients_public():
     clients = {c["id"]: c for c in META["oidc_clients"]}
     assert set(clients) == {"opencloud-web", "opencloud-desktop", "opencloud-android", "opencloud-ios"}
