@@ -1,3 +1,29 @@
+havora-cloud (0.9.0) unstable; urgency=medium
+
+  * Web-Erweiterungen aus dem eigenen Image havora-cloud/opencloud
+    (freehold-images): cloud.extensions mit fester Auswahl drawio, unzip,
+    external_sites, Standard alle drei (Entscheidung Thorsten 2026-11-10).
+    Nichts zur Laufzeit nachladbar; das Quadlet verweist unter
+    /tmp/web-apps nur auf die gewählten (WEB_ASSET_APPS_PATH), weil
+    „disabled“ in apps.yaml in OpenCloud 7.2.4 nicht wirkt.
+  * draw.io lokal unter draw.<domain> (neuer Name in hostnames): statische
+    Dateien aus demselben Image, über OpenCloud ausgeliefert, eigene CSP
+    ohne fremde Origins, einbettbar nur von cloud.<domain>, nur GET/HEAD.
+    Die Erweiterung zeigt per apps.yaml dorthin statt auf
+    embed.diagrams.net; die CSP der Dateiablage erlaubt frame-src
+    draw.<domain>.
+  * external-sites: App-Menü mit Links zu Webmail, Chat und Passwörtern,
+    nur für aktive Module.
+  * web.yaml: eingebaute Apps ohne app-store (Katalog von GitHub, von der
+    CSP gesperrt).
+  * Bezahlfassung: keine Erweiterungen (Image des Herstellers).
+  * CSP: PROXY_CSP_CONFIG_FILE_OVERRIDE_LOCATION statt _LOCATION. Bisher
+    führte OpenCloud csp.yaml mit seiner Vorgabe zusammen, im Header standen
+    embed.diagrams.net, raw.githubusercontent.com und update.opencloud.eu
+    (auf der VM gesehen); jetzt gilt nur die eigene Liste.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Tue, 10 Nov 2026 18:00:00 +0100
+
 havora-cloud (0.7.0) unstable; urgency=medium
 
   * Zustand des Abgleichs (disabled.json, state.json) zieht aus dem Home des

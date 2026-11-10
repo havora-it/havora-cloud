@@ -1,11 +1,13 @@
 {%- set office = config.cloud.office.get('edition') in ['code', 'business'] -%}
 {%- set sso = 'https://' ~ hostname('sso') ~ '/' -%}
 {%- set collabora = 'https://' ~ hostname('office') ~ '/' -%}
+{%- set drawio = 'drawio' in config.cloud.extensions and config.cloud.edition == 'community' -%}
 # Von havora verwaltet (Modul cloud) – nicht von Hand ändern.
 # Content-Security-Policy der Web-Oberfläche: nur eigene Adressen, Authelia
-# (Anmeldung) und Collabora (Office im Rahmen); keine Seiten Dritter
-# (App-Katalog, Update-Prüfung, Karten, diagrams.net) wie in der Vorgabe
-# von OpenCloud.
+# (Anmeldung), Collabora (Office im Rahmen) und draw.io von draw.<domain>
+# (Erweiterung draw-io, aus dem eigenen Image); keine Seiten Dritter
+# (App-Katalog, Update-Prüfung, Karten, embed.diagrams.net) wie in der
+# Vorgabe von OpenCloud.
 directives:
   child-src:
     - "'self'"
@@ -25,6 +27,9 @@ directives:
     - "{{ sso }}"
 {%- if office %}
     - "{{ collabora }}"
+{%- endif %}
+{%- if drawio %}
+    - "https://{{ hostname('draw') }}/"
 {%- endif %}
   img-src:
     - "'self'"

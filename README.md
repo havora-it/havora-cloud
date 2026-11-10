@@ -2,11 +2,11 @@
 
 Repo `freehold-cloud` (interner Codename, siehe `freehold-docs/architektur/repos.md`).
 
-Dateiablage und Office im Browser von Havora Workspace, Modul `cloud` für `havora` (optional: `havora module enable cloud`). Grundlage sind OpenCloud (Image `havora-cloud/opencloud`) und Collabora Online (Image `havora-cloud/collabora`, Collabora Online Development Edition), beide unverändert aus `freehold-images`. Prototyp nach ADR 0024 (Dateien und Office: OpenCloud + Collabora, jeweils Community- und Bezahlfassung). „OpenCloud“ und „Collabora Online“ sind Marken ihrer Hersteller; havora-cloud ist von keinem der beiden.
+Dateiablage und Office im Browser von Havora Workspace, Modul `cloud` für `havora` (optional: `havora module enable cloud`). Grundlage sind OpenCloud (Image `havora-cloud/opencloud`) und Collabora Online (Image `havora-cloud/collabora`, Collabora Online Development Edition) aus `freehold-images`. Collabora ist ein unveränderter Spiegel. `havora-cloud/opencloud` ist ab havora-cloud 0.9.0 kein reiner Spiegel mehr: Es baut auf dem Upstream-Image (per Digest, OpenCloud selbst unverändert) und bringt zusätzlich die Web-Erweiterungen draw-io, unzip und external-sites sowie draw.io als statische Dateien mit, alles per SHA-256 geprüft und von Havora signiert (siehe „Web-Erweiterungen“). Prototyp nach ADR 0024 (Dateien und Office: OpenCloud + Collabora, jeweils Community- und Bezahlfassung). „OpenCloud“ und „Collabora Online“ sind Marken ihrer Hersteller; havora-cloud ist von keinem der beiden.
 
 Stand 0.3.0:
 - OpenCloud läuft rootless im Container `havora-cloud-opencloud`, Collabora in `havora-cloud-collabora`, beide beim Dienstnutzer `hv-cloud`, nur auf `127.0.0.1:9200` bzw. `127.0.0.1:9980`.
-- Öffentlich unter `cloud.<domain>` (Dateiablage) und `office.<domain>` (Collabora) über havora-proxy.
+- Öffentlich unter `cloud.<domain>` (Dateiablage), `office.<domain>` (Collabora) und `draw.<domain>` (draw.io, nur mit der Erweiterung) über havora-proxy.
 - Anmeldung nur per SSO über Authelia (havora-identity, 2FA Pflicht). Kein lokales Konto, kein Admin-Konto in OpenCloud, keine Anmeldung mit Passwort (WebDAV nur mit Token).
 - Konten entstehen bei der ersten Anmeldung eines AD-Nutzers aus den Claims, Rollen kommen aus seinen AD-Gruppen.
 - **Gesperrte AD-Konten** (ADR 0034, A7/A8): Authelia lässt ein gesperrtes Konto nicht mehr an; App-Tokens (WebDAV, Sync mit Token) prüft OpenCloud aber nicht gegen das AD. `bin/sync` (`havora-cloud-sync.timer`, alle 15 min, root) liest die Nutzerkonten aus dem AD und löscht für jedes gesperrte Konto alle App-Tokens: `opencloud auth-app create --user-name <name> --expiration 5m` im Container (die CLI stellt mit dem Dienstkonto von OpenCloud ein kurzlebiges Token für den Nutzer aus, ein Admin-Konto braucht es nicht), damit `GET`/`DELETE /auth-app/tokens` über 127.0.0.1:9200, das eigene Token zuletzt. Gesperrte Konten prüft der Abgleich 24 Stunden lang bei jedem Lauf (`/var/lib/havora-cloud/disabled.json`, root 0700; bis 0.6.1 unter `/srv/hv/cloud/.sync`, das der erste Lauf nach dem Update übernimmt – nur Dateien von root ohne Symlinks, sonst Neuabgleich – und entfernt), danach nicht mehr; eine erneute Sperre nach Freigabe beginnt von vorn. Gelöschte Tokens kommen nach einer Freigabe nicht zurück. Konto, Dateien und Freigaben bleiben unverändert. Sitzungen im Browser und in den Apps hängen an Authelia (Access-Token, Refresh-Token); das Konto selbst sperrt der Abgleich nicht (`accountEnabled` bräuchte ein Admin-Konto in OpenCloud, offen). Ergebnis in `/var/lib/havora-cloud/state.json`, Dienst „Dateiablage Abgleich“ in `havora status`.
@@ -17,7 +17,7 @@ Stand 0.3.0:
 
 | Was | Wo |
 |---|---|
-| Home von `hv-cloud`: Umgebungen, Konfiguration von OpenCloud (`config/opencloud.yaml` mit den Dienst-Secrets aus `opencloud init`, `config/proxy.yaml` Rollen, `config/csp.yaml`), Proof-Key von Collabora, Podman-Speicher | `<pool>/hv/cloud` → `/srv/hv/cloud` |
+| Home von `hv-cloud`: Umgebungen, Konfiguration von OpenCloud (`config/opencloud.yaml` mit den Dienst-Secrets aus `opencloud init`, `config/proxy.yaml` Rollen, `config/csp.yaml`, `config/web.yaml` eingebaute Apps, `config/apps.yaml` Web-Erweiterungen), Proof-Key von Collabora, Podman-Speicher | `<pool>/hv/cloud` → `/srv/hv/cloud` |
 | Dateien der Nutzer und Spaces (Treiber `posix`: echte Dateien, Metadaten in xattrs) | `<pool>/hv/cloud/data` (recordsize 1M) → `/data` |
 | Zustand ohne Dateien: Konten und Gruppen (internes Verzeichnis), Ereignisse (NATS), Metadaten-Speicher, Suchindex | `<pool>/hv/cloud/state` (recordsize 16K) → `/var/lib/opencloud` |
 | Vorschaubilder (Wegwerfdaten: ohne Update-Snapshots, `com.sun:auto-snapshot=false`, und ohne Replikation, `bashclub:zsync=false`) | `<pool>/hv/cloud/cache` → `/cache` |
@@ -58,6 +58,7 @@ cloud:
   log_level: warn                # error | warn | info | debug
   office:
     edition: code                # code | business | off; ohne Angabe bleibt Collabora aus
+  extensions: [drawio, unzip, external_sites]   # Standard; [] = keine
   antivirus:
     infected_files: abort        # abort = Quarantäne (Standard) | delete
     quarantine_days: 30          # Aufbewahrung in Quarantäne (1–365)
@@ -77,6 +78,23 @@ cloud:
 | `cloud.office.edition` | `code`: Collabora Online Development Edition, laut Hersteller nicht für den Produktivbetrieb empfohlen; die Angabe ist die Bestätigung des Kunden (Typ B) | `business`: `cloud.office.business.image` und `.registry` |
 
 Bezahlfassungen werden nicht gespiegelt und nicht von Havora signiert; der Server zieht sie mit den Zugangsdaten des Kunden direkt vom Hersteller (`auth.json` von podman). Wechsel ohne Datenmigration: Daten und Konfiguration bleiben, nur das Image wechselt. **Ungetestet**, bis ein Test-Schlüssel der Hersteller vorliegt: welches Image und welche Registry OpenCloud bzw. Collabora ausliefern, ob ein Lizenzschlüssel zusätzlich in die Konfiguration muss (Collabora: Bauanleitung mit Kundenschlüssel; OpenCloud: Funktionen der Stufen Professional/Premium). Die Felder sind darauf vorbereitet, ein Schlüsselfeld kommt mit der Herstellerangabe dazu.
+
+## Web-Erweiterungen (`cloud.extensions`)
+
+Entscheidung Thorsten 2026-11-10. Die Erweiterungen kommen fest aus dem Image `havora-cloud/opencloud` (`/usr/share/havora/web-apps`, Versionen und Prüfsummen in `images.yaml` von freehold-images); zur Laufzeit lässt sich nichts nachladen, die Auswahl ist eine feste Liste:
+
+| Wert | Erweiterung | Was | Fremde Dienste |
+|---|---|---|---|
+| `drawio` | draw-io 2.2.0 (letzte Fassung für Web 7) | `.drawio`-Diagramme anlegen und bearbeiten, `.vsdx` importieren | keine: draw.io (jgraph/drawio, statisch) kommt aus demselben Image und läuft unter `draw.<domain>` |
+| `unzip` | unzip 2.2.0 | ZIP-Archive im Browser in den Ordner entpacken (entpackte Dateien sind normale Uploads und laufen durch den Virenscan) | keine |
+| `external_sites` | external-sites 2.1.0 | App-Menü mit Links (neuer Tab) zu Webmail, Chat und Passwörtern, nur für aktive Module (`module_active`) | keine |
+
+- **Welche geladen werden:** Das Quadlet legt beim Start unter `/tmp/web-apps` Verweise auf die gewählten Verzeichnisse an und setzt `WEB_ASSET_APPS_PATH` darauf. `disabled` in `apps.yaml` wirkt in OpenCloud 7.2.4 nicht: `apps.go` übernimmt danach `disabled` aus der `config.json` des App-Verzeichnisses, auch wenn es keine gibt, also immer `false` (im Kurztest von freehold-images bestätigt).
+- **Einstellungen:** `config/apps.yaml` (draw.io-Adresse, Links), `config/web.yaml` (eingebaute Apps ohne `app-store`: der lädt seinen Katalog von GitHub, die CSP sperrt das).
+- **draw.io lokal:** Die Erweiterung bettet draw.io im iframe ein und prüft dabei, dass Nachrichten genau vom Origin aus `config.url` kommen. Ein Pfad unter `cloud.<domain>` geht deshalb nicht; draw.io bekommt den eigenen Namen `draw.<domain>` (übersteuerbar mit `domain.hostnames.draw`). Das hält den großen Code von draw.io zugleich aus dem Origin der Dateiablage heraus. havora-proxy schreibt jeden Pfad auf `/assets/apps/drawio-webapp/…` um und reicht ihn an OpenCloud (127.0.0.1:9200), das die Dateien aus dem Image ausliefert: kein eigener Container, keine Anmeldung (nur Programmcode, das Diagramm kommt per postMessage aus der Dateiablage), nur GET/HEAD. Eigene CSP: alles nur vom eigenen Origin, einbettbar nur von `cloud.<domain>`. Die CSP der Dateiablage erlaubt `frame-src https://draw.<domain>/`. Nach ADR 0042 folgt `draw` der Dateiablage (`follows`).
+- **draw.io ohne Server:** Ohne den Java-Teil von draw.io (aus dem Image entfernt) fehlen Import über URL (Proxy), PDF-Export auf dem Server (PDF geht über den Druckdialog des Browsers; PNG, SVG, XML und VSDX-Import laufen im Browser), Speichern bei Google Drive, OneDrive, Dropbox, GitHub, GitLab und Trello, Fehlerberichte an draw.io. `js/PreConfig.js` ist ersetzt: kein Export-Server, keine Plugins, keine Webfonts; die Erweiterung setzt ohnehin `embed=1&stealth=1`.
+- **Bezahlfassung** (`cloud.edition: enterprise`): Das Image des Herstellers hat die Erweiterungen nicht; sie bleiben aus, `draw.<domain>` entfällt.
+- **Später:** Volltextsuche mit Tika (Schalter, Container), json-viewer, Karten nur mit eigenem Kacheldienst, Erweiterungen für Web 8 (Excalidraw) mit dem Wechsel der Produktionslinie.
 
 ## Virenscan (havora-antivirus)
 

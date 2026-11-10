@@ -1,4 +1,5 @@
 {%- set office = config.cloud.office.get('edition') in ['code', 'business'] -%}
+{%- set drawio = 'drawio' in config.cloud.extensions and config.cloud.edition == 'community' -%}
 # Von havora verwaltet (Modul cloud) – nicht von Hand ändern.
 # Dateiablage (OpenCloud) öffentlich; Anmeldung über Authelia macht
 # OpenCloud selbst (OIDC), WOPI für Collabora unter /wopi.
@@ -19,5 +20,34 @@
 	@office_admin path_regexp ^/browser/[^/]+/admin/
 	error @office_admin "nicht freigegeben" 403
 	reverse_proxy 127.0.0.1:9980
+}
+{%- endif %}
+
+{%- if drawio %}
+
+# draw.io für die Erweiterung draw-io: statische Dateien aus dem Image von
+# OpenCloud (/usr/share/havora/web-apps/drawio-webapp), über OpenCloud
+# ausgeliefert. Nur dieses Verzeichnis ist erreichbar (jeder Pfad wird
+# darunter umgeschrieben), keine Anmeldung nötig (Programmcode, keine
+# Daten; das Diagramm kommt per postMessage aus der Dateiablage). Eigene CSP
+# statt der von OpenCloud: nur der eigene Origin, einbettbar nur von der
+# Dateiablage; so lädt draw.io nichts von Dritten (Schriften, Export,
+# Speicherdienste, Fehlerberichte).
+{{ hostname('draw') }} {
+	import havora-public
+	header {
+		Content-Security-Policy "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' data: blob:; worker-src 'self' blob:; frame-src 'self' blob:; child-src 'self' blob:; media-src 'self' data: blob:; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors https://{{ hostname('cloud') }}"
+		-X-Frame-Options
+		defer
+	}
+	@drawio_write not method GET HEAD
+	@drawio_up expression `{http.request.uri.path}.contains("..")`
+	route {
+		error @drawio_write "nicht erlaubt" 405
+		error @drawio_up "nicht gefunden" 404
+		rewrite * /assets/apps/drawio-webapp{uri}
+		uri path_regexp ^/assets/apps/drawio-webapp/$ /assets/apps/drawio-webapp/index.html
+		reverse_proxy 127.0.0.1:9200
+	}
 }
 {%- endif %}

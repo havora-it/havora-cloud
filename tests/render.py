@@ -63,7 +63,7 @@ for module in active.values():
 out.mkdir(parents=True, exist_ok=True)
 for name in ("cloud", "identity", "proxy"):
     module = modules[name]
-    renderer = Renderer(module, result.config, FACTS, store, clients)
+    renderer = Renderer(module, result.config, FACTS, store, clients, active=active)
     for entry in module.meta["files"]:
         if "when" in entry and not renderer.condition(entry["when"]):
             continue
