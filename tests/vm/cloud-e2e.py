@@ -765,10 +765,112 @@ def step_webfinger():
     print("OK WebFinger: Desktop/iOS mit Authelia, eigener Client-ID und Scope groups; openid-configuration von Authelia")
 
 
+# --- Web-Erweiterungen (cloud.extensions) ----------------------------------
+
+def header_csp(headers):
+    return dict(d.strip().split(" ", 1) if " " in d.strip() else (d.strip(), "")
+                for d in headers.get("content-security-policy", "").split(";") if d.strip())
+
+
+def step_extensions():
+    """config.json: draw-io, unzip, external-sites aus dem Image, kein app-store; draw-io auf draw.<domain>;
+    CSP der Dateiablage erlaubt nur draw.<domain> zusätzlich; draw.<domain> mit eigener CSP, nur GET."""
+    cloud, draw = f"https://{host('cloud')}", f"https://{host('draw')}"
+    conf = Browser().json("GET", f"{cloud}/config.json")
+    if "app-store" in conf.get("apps", []):
+        fail(f"app-store in apps: {conf['apps']}")
+    ext = {a["id"]: a for a in conf.get("external_apps", [])}
+    if sorted(ext) != ["draw-io", "external-sites", "unzip"]:
+        fail(f"Erweiterungen in config.json: {sorted(ext)}")
+    if ext["draw-io"].get("config", {}).get("url") != draw:
+        fail(f"draw-io url: {ext['draw-io'].get('config')}")
+    sites = ext["external-sites"].get("config", {}).get("sites")
+    for app in ext.values():
+        status, _, _ = Browser().request("GET", cloud + app["path"])
+        if status != 200:
+            fail(f"{app['path']}: HTTP {status}")
+    status, headers, _ = Browser().request("GET", f"{cloud}/")
+    csp = header_csp(headers)
+    if f"{draw}/" not in csp.get("frame-src", "") or "diagrams.net" in str(csp) or "githubusercontent" in str(csp):
+        fail(f"CSP der Dateiablage: frame-src {csp.get('frame-src')}")
+    print(f"OK config.json: Erweiterungen {sorted(ext)}, kein app-store, draw-io → {draw}, "
+          f"App-Menü {len(sites or [])} Links; CSP frame-src {csp['frame-src']}")
+    status, headers, data = Browser().request("GET", f"{draw}/?embed=1&proto=json")
+    dcsp = header_csp(headers)
+    if status != 200 or b"js/bootstrap.js" not in data:
+        fail(f"draw.io: HTTP {status}")
+    if dcsp.get("default-src") != "'none'" or dcsp.get("frame-ancestors") != cloud or "x-frame-options" in headers:
+        fail(f"CSP von draw.io: {headers.get('content-security-policy')} XFO {headers.get('x-frame-options')}")
+    others = [v for k, v in dcsp.items() for v in v.split() if v not in ("'self'", "'none'", "'unsafe-inline'",
+                                                                        "data:", "blob:", cloud)]
+    if others:
+        fail(f"fremde Quellen in der CSP von draw.io: {others}")
+    status, _, data = Browser().request("GET", f"{draw}/js/PreConfig.js")
+    if status != 200 or b"Havora Workspace" not in data or b"EXPORT_URL = null" not in data:
+        fail(f"PreConfig.js: HTTP {status}")
+    for method, path, want in (("GET", "/WEB-INF/web.xml", 404), ("GET", "/../draw-io/manifest.json", 404),
+                               ("POST", "/", 405), ("GET", "/js/app.min.js", 200)):
+        status, _, _ = Browser().request(method, draw + path, b"x" if method == "POST" else None)
+        if status != want:
+            fail(f"{method} draw.io {path}: HTTP {status}, erwartet {want}")
+    print(f"OK {draw}: draw.io statisch aus dem Image, CSP nur eigener Origin, frame-ancestors {cloud}, "
+          "WEB-INF und '..' 404, POST 405")
+
+
+def tiny_png(size=16):
+    """Graues PNG size×size (RGB)."""
+    import zlib
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xffffffff)
+    raw = b"".join(b"\x00" + b"\x80\x80\x80" * size for _ in range(size))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+def step_office_thumbnails(user="e2e-bert"):
+    """Keine Vorschaubilder für Office-Dokumente (OpenCloud 7.2 erzeugt keine, schon gar nicht über
+    Collabora): Bild bekommt eins, docx nicht, und bei Collabora kommt in der Zeit keine Anfrage an."""
+    b, _ = login(user)
+    png = tiny_png()
+    since = time.strftime("%Y-%m-%d %H:%M:%S")
+    time.sleep(1)
+    for name, body in (("e2e-vorschau.png", png), ("e2e-vorschau.docx", docx("Vorschau?"))):
+        status, _, _ = webdav(b, "PUT", name, body)
+        if status not in (201, 204) or wait_ready(b, name)[0] != 200:
+            fail(f"PUT {name}: HTTP {status}")
+    caps = b.json("GET", f"https://{host('cloud')}/ocs/v1.php/cloud/capabilities?format=json")
+    thumbs = caps.get("ocs", {}).get("data", {}).get("capabilities", {}).get("files", {}).get("thumbnail", {})
+    results = {}
+    for name in ("e2e-vorschau.png", "e2e-vorschau.docx"):
+        for _ in range(20):
+            status, headers, _ = webdav(b, "GET", name + "?preview=1&x=32&y=32&a=1")
+            if status != 425:
+                break
+            time.sleep(1)
+        results[name] = (status, headers.get("content-type", ""))
+    if results["e2e-vorschau.png"][0] != 200 or not results["e2e-vorschau.png"][1].startswith("image/"):
+        fail(f"Vorschaubild für png: {results['e2e-vorschau.png']}")
+    if results["e2e-vorschau.docx"][0] == 200:
+        fail(f"Vorschaubild für docx: {results['e2e-vorschau.docx']}")
+    time.sleep(2)
+    collabora = subprocess.run(["journalctl", "-q", "CONTAINER_NAME=havora-cloud-collabora", "--since", since,
+                                "-o", "cat"], capture_output=True, text=True).stdout.splitlines()
+    caddy = [line for line in subprocess.run(["journalctl", "-q", "CONTAINER_NAME=havora-proxy-caddy", "--since",
+                                              since, "-o", "cat"], capture_output=True, text=True).stdout.splitlines()
+             if f'"host":"{host("office")}"' in line]
+    if caddy:
+        fail(f"Anfragen an {host('office')} während der Vorschau: {len(caddy)}")
+    print(f"OK Vorschau: png {results['e2e-vorschau.png']}, docx HTTP {results['e2e-vorschau.docx'][0]} "
+          f"(kein Vorschaubild); Thumbnail-Typen laut capabilities: {thumbs.get('supportedMimeTypes', thumbs)}; "
+          f"Anfragen an {host('office')}: 0, Zeilen im Journal von Collabora: {len(collabora)}")
+
+
 def main():
     steps = {"login": step_login, "rights": step_rights, "files": step_files, "office": step_office,
              "office-blocked": step_office_blocked, "webfinger": step_webfinger, "virus": step_virus,
-             "quarantine": step_quarantine}
+             "quarantine": step_quarantine, "extensions": step_extensions,
+             "office-thumbnails": step_office_thumbnails}
     steps[sys.argv[1]](*sys.argv[2:])
 
 

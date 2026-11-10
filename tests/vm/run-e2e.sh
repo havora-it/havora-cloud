@@ -11,10 +11,16 @@
 # Ablauf mit simulierter Zeit, Status WARN; infected_files: delete;
 # antivirus aus und wieder an), docx in Collabora bearbeiten und speichern,
 # Collabora-Verwaltung gesperrt, nmap von außen, Speicherverbrauch,
-# Neustart mit Tang. Danach VM löschen (--keep: behalten).
+# Neustart mit Tang. Web-Erweiterungen: config.json, CSP, draw.<domain>,
+# Office ohne Vorschaubilder, im Browser (headless Chromium) draw.io-Diagramm
+# ändern, speichern, wieder öffnen und ZIP entpacken, nur eigene Adressen;
+# Auswahl per cloud.extensions. Danach VM löschen (--keep: behalten).
 #
 # Aufruf: run-e2e.sh <eingabe> [--keep]
-# <eingabe>: aus tests/vm/eingabe.sh
+# <eingabe>: aus tests/vm/eingabe.sh; liegt dort opencloud-image.tar (podman
+#   save eines noch nicht veröffentlichten havora-cloud/opencloud), ersetzt es
+#   nach dem ersten apply das Image aus der Test-Registry
+# E2E_QUICK=1: ohne Virenscan-, Quarantäne-, Firewall- und Neustart-Teil
 # VMID, IP, MAC, PORT: Test-VM und Port des Antwortdatei-Servers
 set -u
 input=$(cd "$1" && pwd)
@@ -96,7 +102,7 @@ thp=$(infra "sudo tang-show-keys" | head -1)
 disk=$(sut "ls /dev/disk/by-id/ | grep -m1 'drive-scsi1$'")
 sut "mkdir -p /root/e2e"
 scp $ssh_opts -q "$input"/* "root@$ip:/root/e2e/"
-sut "cp /root/e2e/crowdsec-apt-source.sh /root/e2e/havora-thirdparty.asc /root/e2e/identity-e2e.py /root/e2e/smtp-sink.py /root/e2e/cloud-e2e.py /root/"
+sut "cp /root/e2e/crowdsec-apt-source.sh /root/e2e/havora-thirdparty.asc /root/e2e/identity-e2e.py /root/e2e/smtp-sink.py /root/e2e/cloud-e2e.py /root/e2e/cloud-browser.py /root/"
 sut "cat /root/e2e/staende.txt" | sed 's/^/       Stand: /'
 check "Installer-Ersatz (rpool/hv, Tang, Test-Registry)" sut "sh /root/e2e/sut-prepare.sh /dev/disk/by-id/$disk http://$infra $thp $infra"
 check "Testnetz: Pebble, Knot, Namespace extern" pc testnetz
@@ -121,6 +127,10 @@ check "Zertifikat *.$domain von der ACME-CA" pc zertifikat
 # eine eigene CA beim Selfhosting), den die Container einbinden; OpenCloud
 # liest die WOPI-Discovery von Collabora erst danach
 check "Wurzel der Test-CA im Host, OpenCloud und Collabora neu gestartet" sut "cp /root/e2e-acme-root.pem /usr/local/share/ca-certificates/e2e-acme.crt && update-ca-certificates >/dev/null && systemctl --user -M hv-cloud@ restart havora-cloud-collabora.service havora-cloud-opencloud.service"
+if [ -f "$input/opencloud-image.tar" ]; then
+	# Noch nicht veröffentlichtes Image (Pull-Request in freehold-images)
+	check "Image havora-cloud/opencloud aus der Eingabe geladen, OpenCloud neu gestartet" sut "install -m 0644 /root/e2e/opencloud-image.tar /tmp/oc.tar && cd /tmp && runuser -u hv-cloud -- env XDG_RUNTIME_DIR=/run/user/\$(id -u hv-cloud) podman load -q -i /tmp/oc.tar | tee /tmp/oc-load.txt && rm -f /tmp/oc.tar && ref=\$(sed -n 's/^Loaded image: //p' /tmp/oc-load.txt | head -1) && runuser -u hv-cloud -- env XDG_RUNTIME_DIR=/run/user/\$(id -u hv-cloud) podman tag \$ref registry.havora-it.de/havora-cloud/opencloud:7.2 && systemctl --user -M hv-cloud@ restart havora-cloud-opencloud.service && runuser -u hv-cloud -- env XDG_RUNTIME_DIR=/run/user/\$(id -u hv-cloud) podman exec havora-cloud-opencloud test -d /usr/share/havora/web-apps/drawio-webapp"
+fi
 # BindsTo: Der Virenscan endet mit OpenCloud und kommt mit ihm wieder (Wants)
 check "Virenscan nach dem Neustart von OpenCloud wieder aktiv" sut "timeout 300 sh -c 'until systemctl --user -M hv-cloud@ is-active -q havora-cloud-antivirus.service; do sleep 3; done'"
 check "Datasets cloud/data (1M), cloud/state (16K), cloud/cache (ohne Snapshot, ohne zsync)" sut "zfs get -H -o value recordsize rpool/hv/cloud/data | grep -qx 1M && zfs get -H -o value recordsize rpool/hv/cloud/state | grep -qx 16K && zfs get -H -o value com.sun:auto-snapshot,bashclub:zsync rpool/hv/cloud/cache | tr '\\n' ' ' | grep -qx 'false false ' && test \$(stat -c %U /srv/hv/cloud/data) = hv-cloud && test -s /srv/hv/cloud/config/opencloud.yaml"
@@ -147,6 +157,21 @@ check "Rechte: Nicht-Admin ohne Admin-Rechte, Admin mit" ext rights
 check "Dateien hoch- und herunterladen (WebDAV)" ext files e2e-bert
 check "Client-Adresse im Log von Caddy (192.0.2.7)" sut "journalctl -q CONTAINER_NAME=havora-proxy-caddy --since -10min | grep -q '\"host\":\"cloud.$domain\".*' && journalctl -q CONTAINER_NAME=havora-proxy-caddy --since -10min | grep 'cloud.$domain' | grep -q '192.0.2.7'"
 
+echo "== Web-Erweiterungen (cloud.extensions)"
+check "config.json, CSP der Dateiablage, draw.<domain> (extern)" ext extensions
+check "Office ohne Vorschaubilder, keine Anfrage an Collabora (png bekommt eins)" loc office-thumbnails e2e-bert
+check "Browser-Werkzeuge (chromium, chromium-driver, python3-selenium)" sut "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y --no-install-recommends chromium chromium-driver python3-selenium fonts-dejavu-core >/dev/null"
+check "Browser: draw.io anlegen, speichern, wieder öffnen; ZIP entpacken; nur eigene Adressen" sut "CLOUD_ADDR=127.0.0.1 timeout 900 python3 /root/cloud-browser.py e2e-bert"
+sut "sed -i 's/^  office: {edition: code}/  office: {edition: code}\\n  extensions: [unzip]/' /var/lib/havora/havora.yaml"
+check "havora apply (nur unzip)" sut "havora apply && grep -q 'for a in unzip; do' /etc/containers/systemd/users/\$(id -u hv-cloud)/havora-cloud-opencloud.container && ! grep -q draw /srv/hv/cloud/config/csp.yaml"
+check "Nur unzip in config.json, draw.<domain> ohne draw.io" sut "timeout 300 sh -c 'until curl -fsk --resolve cloud.$domain:443:127.0.0.1 https://cloud.$domain/config.json >/tmp/cfg.json; do sleep 3; done'; python3 -c 'import json; e=[a[\"id\"] for a in json.load(open(\"/tmp/cfg.json\"))[\"external_apps\"]]; assert e == [\"unzip\"], e' && ! curl -fsk --resolve draw.$domain:443:127.0.0.1 https://draw.$domain/js/PreConfig.js >/dev/null"
+sut "sed -i '/^  extensions: \\[unzip\\]/d' /var/lib/havora/havora.yaml"
+check "havora apply (wieder alle)" sut "havora apply"
+check "OpenCloud healthy, alle Erweiterungen wieder da" sh -c "ssh $ssh_opts root@$ip 'timeout 300 sh -c \"until systemctl --user -M hv-cloud@ is-active -q havora-cloud-opencloud.service; do sleep 3; done\"' && ssh $ssh_opts root@$ip 'cd /; ip netns exec extern env CLOUD_ADDR=192.0.2.1 python3 /root/cloud-e2e.py extensions'"
+check "Idempotenz: apply -n leer (Erweiterungen)" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
+check "Speicher nach dem Browser-Test" memory "nach Erweiterungen"
+
+if [ "${E2E_QUICK:-0}" != 1 ]; then
 echo "== Virenscan (havora-antivirus)"
 check "EICAR per WebDAV in Quarantäne (nicht abrufbar), Benachrichtigung, saubere Datei geht durch" ext virus e2e-bert on
 check "   Fund im Journal (opencloud-antivirus: infected, outcome abort)" sut "journalctl -q CONTAINER_NAME=havora-cloud-antivirus --since -10min | grep '\"infected\":true' | grep -q '\"outcome\":\"abort\"'"
@@ -191,11 +216,14 @@ check "EICAR in Quarantäne, saubere Datei geht durch (wieder an)" ext virus e2e
 check "Quarantäne leeren" loc quarantine clear
 check "Idempotenz: apply -n leer (Virenscan an)" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
 
+fi
+
 echo "== Office (Collabora)"
 check "docx in Collabora öffnen, bearbeiten, speichern (WOPI, extern)" ext office e2e-bert
 check "Collabora: Verwaltung und REST von außen gesperrt" ext office-blocked
 check "Speicher nach dem Bearbeiten" memory "nach Bearbeiten"
 
+if [ "${E2E_QUICK:-0}" != 1 ]; then
 echo "== Firewall und CrowdSec"
 check "nmap von außen: nur 80/443 (TCP, IPv4 und IPv6)" nmap_extern
 check "Keine Sperre für den normalen Nutzer (192.0.2.7) nach Dateiablage und Office" sut "! cscli decisions list -o raw | grep -q '192.0.2.7'"
@@ -217,6 +245,7 @@ check "Anmeldung per SSO nach Neustart, Dateien erhalten, Office" sh -c "ssh $ss
 check "EICAR in Quarantäne, saubere Datei geht durch (nach Neustart)" sh -c "ssh $ssh_opts root@$ip 'cd /; CLOUD_ADDR=127.0.0.1 python3 /root/cloud-e2e.py virus e2e-bert on'"
 check "Quarantäne nach Neustart: list, delete" sh -c "ssh $ssh_opts root@$ip 'cd /; CLOUD_ADDR=127.0.0.1 python3 /root/cloud-e2e.py quarantine clear && /usr/lib/check_mk_agent/local/havora | grep -q \"^0 .Havora Quarantäne Dateiablage. - keine\"'"
 check "Speicher nach Neustart" memory "nach Neustart"
+fi
 
 if [ "$keep" != --keep ]; then
 	qm stop "$vmid" >/dev/null 2>&1

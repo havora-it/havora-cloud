@@ -69,6 +69,6 @@ for r in core firewall crowdsec proxy identity antivirus vm; do
 done
 build cloud "$repo"
 echo "freehold-cloud Arbeitsstand $(git -C "$repo" rev-parse --short HEAD)" >>"$out/staende.txt"
-cp "$here/havora.yaml" "$here/cloud-e2e.py" "$out/"
+cp "$here/havora.yaml" "$here/cloud-e2e.py" "$here/cloud-browser.py" "$out/"
 ls "$out"
 cat "$out/staende.txt"
