@@ -17,6 +17,10 @@ havora-cloud (0.9.0) unstable; urgency=medium
   * web.yaml: eingebaute Apps ohne app-store (Katalog von GitHub, von der
     CSP gesperrt).
   * Bezahlfassung: keine Erweiterungen (Image des Herstellers).
+  * CSP: PROXY_CSP_CONFIG_FILE_OVERRIDE_LOCATION statt _LOCATION. Bisher
+    führte OpenCloud csp.yaml mit seiner Vorgabe zusammen, im Header standen
+    embed.diagrams.net, raw.githubusercontent.com und update.opencloud.eu
+    (auf der VM gesehen); jetzt gilt nur die eigene Liste.
 
  -- Thorsten Spille <thorsten.spille@gmail.com>  Tue, 10 Nov 2026 18:00:00 +0100
 

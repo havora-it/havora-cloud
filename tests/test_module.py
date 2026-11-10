@@ -263,6 +263,10 @@ def test_role_mapping():
 
 
 def test_csp():
+    # ersetzen statt mit der Vorgabe von OpenCloud zusammenführen
+    env = environment()
+    assert env["PROXY_CSP_CONFIG_FILE_OVERRIDE_LOCATION"] == "/etc/opencloud/csp.yaml"
+    assert "PROXY_CSP_CONFIG_FILE_LOCATION" not in env
     csp = yaml.safe_load(render("csp.yaml.j2"))["directives"]
     assert csp["frame-src"] == ["'self'", "blob:", "https://sso.muster.de/", "https://office.muster.de/",
                                 "https://draw.muster.de/"]
