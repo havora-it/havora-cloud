@@ -62,16 +62,28 @@ oidc_clients:
     public: true
     redirect_uris: ["http://127.0.0.1", "http://localhost"]
     scopes: [openid, profile, email, groups, offline_access]
+    # Apps synchronisieren im Hintergrund, oft mit Pausen (Laptop über
+    # Nacht zu): Refresh-Token 90 Tage statt 90 min, gleitend (jede
+    # Erneuerung setzt die Laufzeit neu; havora-core >= 0.121.0)
+    lifespans: {refresh_token: 90d}
   - id: opencloud-android
     name: Dateiablage (Android-App)
     public: true
     redirect_uris: ["oc://android.opencloud.eu"]
     scopes: [openid, profile, email, groups, offline_access]
+    # Apps synchronisieren im Hintergrund, oft mit Pausen (Laptop über
+    # Nacht zu): Refresh-Token 90 Tage statt 90 min, gleitend (jede
+    # Erneuerung setzt die Laufzeit neu; havora-core >= 0.121.0)
+    lifespans: {refresh_token: 90d}
   - id: opencloud-ios
     name: Dateiablage (iOS-App)
     public: true
     redirect_uris: ["oc://ios.opencloud.eu"]
     scopes: [openid, profile, email, groups, offline_access]
+    # Apps synchronisieren im Hintergrund, oft mit Pausen (Laptop über
+    # Nacht zu): Refresh-Token 90 Tage statt 90 min, gleitend (jede
+    # Erneuerung setzt die Laufzeit neu; havora-core >= 0.121.0)
+    lifespans: {refresh_token: 90d}
 healthchecks: [havora-cloud-opencloud, havora-cloud-collabora, havora-cloud-antivirus]
 # Benachrichtigungen (Freigaben, Spaces): ohne havora-mail über smtp, sonst
 # über Stalwart (Konto havora-smtp-cloud)
