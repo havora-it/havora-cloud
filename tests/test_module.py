@@ -40,8 +40,9 @@ CONFIG = {
     "antivirus": {"enabled": True, "limits": {"max_file_size_mb": 100, "max_scan_size_mb": 400}},
     "cloud": {"edition": "community", "admin_groups": ["Domain Admins"], "space_admin_groups": [],
               "user_groups": ["Domain Users"], "language": "de", "log_level": "warn",
-              "office": {"edition": "code"}},
+              "office": {"edition": "code"}, "extensions": ["drawio", "unzip", "external_sites"]},
 }
+EXT_DIRS = ["draw-io", "drawio-webapp", "unzip", "external-sites"]
 RULES = ("Notify=healthy", "HealthOnFailure=kill", "Restart=on-failure", "RestartSec=10s", "MemoryHigh=",
          "MemoryMax=", "HealthCmd=", "LogDriver=journald")
 QUADLETS = ["havora-cloud-collabora.container", "havora-cloud-opencloud.container", "havora-cloud-antivirus.container"]
@@ -96,7 +97,9 @@ def env(directory, config):
     e.filters["b64encode"] = lambda v: base64.b64encode(str(v).encode()).decode()
     e.globals.update(config=config, facts=FACTS, module=META, home="/srv/hv/cloud", hostname=hostname,
                      secret=lambda name: f"geheim-{name}", oidc_clients=[],
-                     smtp=smtp_helper(config, "cloud"), smtp_local=lambda: "mail" in config)
+                     smtp=smtp_helper(config, "cloud"), smtp_local=lambda: "mail" in config,
+                     # Module mit eigenem Abschnitt gelten als aktiv (wie smtp_local)
+                     module_active=lambda name: name in config)
     return e
 
 
@@ -142,7 +145,7 @@ def test_module_contract():
     assert META["name"] == "cloud" and META["package"] == "havora-cloud" and META["tier"] == "optional"
     assert META["user"] == "hv-cloud"
     assert META["requires"] == ["host", "identity", "proxy"]
-    assert META["hostnames"] == ["cloud", "office"]
+    assert META["hostnames"] == ["cloud", "office", "draw"]
     datasets = {d["name"]: d.get("properties", {}) for d in META["datasets"]}
     assert datasets == {"cloud": {}, "cloud/data": {"recordsize": "1M"}, "cloud/state": {"recordsize": "16K"},
                         "cloud/cache": {"com.sun:auto-snapshot": "false", "bashclub:zsync": "false"}}
@@ -268,14 +271,23 @@ def test_role_mapping():
 
 
 def test_csp():
+    # ersetzen statt mit der Vorgabe von OpenCloud zusammenführen
+    env = environment()
+    assert env["PROXY_CSP_CONFIG_FILE_OVERRIDE_LOCATION"] == "/etc/opencloud/csp.yaml"
+    assert "PROXY_CSP_CONFIG_FILE_LOCATION" not in env
     csp = yaml.safe_load(render("csp.yaml.j2"))["directives"]
-    assert csp["frame-src"] == ["'self'", "blob:", "https://sso.muster.de/", "https://office.muster.de/"]
+    assert csp["frame-src"] == ["'self'", "blob:", "https://sso.muster.de/", "https://office.muster.de/",
+                                "https://draw.muster.de/"]
     assert csp["connect-src"] == ["'self'", "blob:", "https://sso.muster.de/"]
     assert csp["default-src"] == ["'none'"]
     text = json.dumps(csp)
     assert "githubusercontent" not in text and "openstreetmap" not in text and "diagrams.net" not in text
     off = yaml.safe_load(render("csp.yaml.j2", configured(office={"edition": "off"})))["directives"]
     assert "https://office.muster.de/" not in off["frame-src"] + off["img-src"]
+    # draw.io nur mit der Erweiterung und nur aus dem eigenen Image
+    for config in (configured(extensions=["unzip"]), configured(edition="enterprise",
+                                                                enterprise={"image": "reg.example/oc/ee:7.2"})):
+        assert "https://draw.muster.de/" not in yaml.safe_load(render("csp.yaml.j2", config))["directives"]["frame-src"]
 
 
 def test_collabora_environment():
@@ -300,6 +312,33 @@ def test_proxy_route():
     assert route.count("{") == route.count("}")
     off = render("proxy.caddy.j2", configured(office={}))
     assert "office.muster.de" not in off and "cloud.muster.de" in off
+    assert "draw.muster.de" not in render("proxy.caddy.j2", configured(extensions=[]))
+
+
+def test_proxy_drawio():
+    """draw.<domain>: nur das draw.io-Verzeichnis aus dem Image, eigene CSP
+    ohne fremde Origins, einbettbar nur von der Dateiablage, nur GET/HEAD."""
+    route = render("proxy.caddy.j2")
+    block = route[route.index("draw.muster.de {"):]
+    assert block.count("{") == block.count("}")
+    assert "\timport havora-public\n" in block
+    # rewrite und uri nacheinander (zwei rewrite wären in Caddy eine Gruppe, nur eins griffe)
+    assert ("rewrite * /assets/apps/drawio-webapp{uri}\n\t\turi path_regexp ^/assets/apps/drawio-webapp/$ "
+            "/assets/apps/drawio-webapp/index.html\n\t\treverse_proxy 127.0.0.1:9200") in block
+    assert block.count("rewrite ") == 1
+    assert block.index("error @drawio_write") < block.index("reverse_proxy")
+    # kein Weg aus dem Verzeichnis heraus (OpenCloud säubert erst hinter dem Präfix)
+    assert '@drawio_up expression `{http.request.uri.path}.contains("..")`' in block and block.index("error @drawio_up") < block.index("reverse_proxy")
+    csp = re.search(r'Content-Security-Policy "([^"]+)"', block).group(1)
+    directives = dict((d.split()[0], d.split()[1:]) for d in csp.split("; "))
+    assert directives["default-src"] == ["'none'"]
+    assert directives["frame-ancestors"] == ["https://cloud.muster.de"]
+    assert directives["connect-src"] == ["'self'", "data:", "blob:"]
+    for name, values in directives.items():
+        for v in values:
+            assert v in ("'self'", "'none'", "'unsafe-inline'", "data:", "blob:",
+                         "https://cloud.muster.de"), (name, v)
+    assert "-X-Frame-Options" in block and "defer" in block
 
 
 @pytest.mark.parametrize("name", QUADLETS)
@@ -339,6 +378,8 @@ def test_quadlet_opencloud():
     for v in ("%h/config:/etc/opencloud", "%h/state:/var/lib/opencloud", "%h/data:/data", "%h/cache:/cache"):
         assert f"Volume={v}\n" in text
     assert "opencloud init --insecure no >/dev/null" in c["Exec"]
+    assert f"for a in {' '.join(EXT_DIRS)}; do ln -sfn /usr/share/havora/web-apps/$$a /tmp/web-apps/$$a" in c["Exec"]
+    assert "export WEB_ASSET_APPS_PATH=/tmp/web-apps; fi; exec opencloud server" in c["Exec"]
     assert "Wants=havora-cloud-collabora.service" in text
     _, off = quadlet("havora-cloud-opencloud.container", configured(office={"edition": "off"}))
     assert "AddHost=office" not in off and "collabora" not in off.lower().split("[container]")[0].split("description")[1]
@@ -586,3 +627,69 @@ def test_status_antivirus(tmp_path):
     status.get = lambda host, path, port=None, tls=False: (503, b'{"clamd":\n "down"}')
     state, text = status.antivirus(status.settings())
     assert state == 2 and "\n" not in text and "HTTP 503" in text
+
+
+# --- Web-Erweiterungen (cloud.extensions) -----------------------------------
+
+def linked(config):
+    _, text = quadlet("havora-cloud-opencloud.container", config)
+    return re.search(r"for a in ([^;]*); do", text).group(1).split()
+
+
+def test_extensions_schema_default_and_enum():
+    ext = SCHEMA["properties"]["cloud"]["properties"]["extensions"]
+    assert ext["default"] == ["drawio", "unzip", "external_sites"]
+    validator = jsonschema.Draft202012Validator({"$defs": SCHEMA["$defs"], **SCHEMA["properties"]["cloud"]})
+    for good in ([], ["unzip"], ["drawio", "external_sites"]):
+        assert not list(validator.iter_errors({"extensions": good})), good
+    # feste Auswahl: nichts nachladbar, keine Doppelten
+    for bad in (["maps"], ["app-store"], ["unzip", "unzip"], "unzip", [{"url": "https://x"}]):
+        assert list(validator.iter_errors({"extensions": bad})), bad
+
+
+def test_extensions_linked_in_quadlet():
+    assert linked(CONFIG) == EXT_DIRS
+    assert linked(configured(extensions=["unzip"])) == ["unzip"]
+    assert linked(configured(extensions=["drawio"])) == ["draw-io", "drawio-webapp"]
+    assert linked(configured(extensions=[])) == []
+    vendor = configured(edition="enterprise", enterprise={"image": "reg.example/oc/ee:7.2"})
+    assert linked(vendor) == []
+
+
+def test_web_yaml_without_app_store():
+    web = yaml.safe_load(render("web.yaml.j2"))
+    apps = web["web"]["config"]["apps"]
+    # Vorgabe von OpenCloud 7.2 (services/web defaultconfig.go) ohne app-store
+    assert apps == ["files", "search", "text-editor", "pdf-viewer", "external", "admin-settings", "epub-reader",
+                    "preview"]
+
+
+def test_apps_yaml_drawio_local():
+    apps = yaml.safe_load(render("apps.yaml.j2"))
+    assert apps["draw-io"]["config"] == {"url": "https://draw.muster.de", "theme": "minimal"}
+    assert "diagrams.net" not in json.dumps(apps)
+    override = configured()
+    override["domain"]["hostnames"] = {"draw": "zeichnen"}
+    assert yaml.safe_load(render("apps.yaml.j2", override))["draw-io"]["config"]["url"] == "https://zeichnen.muster.de"
+
+
+def test_apps_yaml_external_sites_only_active_modules():
+    sites = yaml.safe_load(render("apps.yaml.j2"))["external-sites"]["config"]["sites"]
+    assert sites == []
+    config = copy.deepcopy(CONFIG)
+    config.update(mail={}, chat={}, vault={})
+    sites = yaml.safe_load(render("apps.yaml.j2", config))["external-sites"]["config"]["sites"]
+    assert [(s["name"], s["url"]) for s in sites] == [("Webmail", "https://webmail.muster.de/"),
+                                                        ("Chat", "https://chat.muster.de/"),
+                                                        ("Passwörter", "https://vault.muster.de/")]
+    assert all(s["target"] == "external" and s["icon"] and s["color"].startswith("#") for s in sites)
+    config.pop("chat")
+    config["cloud"]["language"] = "en"
+    sites = yaml.safe_load(render("apps.yaml.j2", config))["external-sites"]["config"]["sites"]
+    assert [s["name"] for s in sites] == ["Mail", "Passwords"]
+
+
+def test_apps_yaml_without_extensions():
+    for config in (configured(extensions=[]), configured(extensions=["unzip"]),
+                   configured(edition="enterprise", enterprise={"image": "reg.example/oc/ee:7.2"})):
+        assert yaml.safe_load(render("apps.yaml.j2", config)) == {}

@@ -1,0 +1,17 @@
+# Von havora verwaltet (Modul cloud) – nicht von Hand ändern.
+# Eingebaute Apps der Web-Oberfläche: die Vorgabe von OpenCloud 7.2 ohne
+# app-store (lädt seinen Katalog von GitHub, die CSP sperrt das; Apps kommen
+# nur aus dem Image). Erweiterungen aus dem Image (draw-io, unzip,
+# external-sites) stehen nicht hier, sondern als Verzeichnis unter
+# WEB_ASSET_APPS_PATH (Quadlet), Einstellungen in apps.yaml.
+web:
+  config:
+    apps:
+      - files
+      - search
+      - text-editor
+      - pdf-viewer
+      - external
+      - admin-settings
+      - epub-reader
+      - preview

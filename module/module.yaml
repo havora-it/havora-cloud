@@ -39,9 +39,12 @@ datasets:
 # identity: Authelia als OIDC-Provider; proxy: cloud.<domain>,
 # office.<domain> und Weg zu sso.<domain>
 requires: [host, identity, proxy]
-# cloud.<domain> (OpenCloud), office.<domain> (Collabora); übersteuerbar mit
-# domain.hostnames
-hostnames: [cloud, office]
+# cloud.<domain> (OpenCloud), office.<domain> (Collabora), draw.<domain>
+# (draw.io für die Erweiterung draw-io, statisch aus dem Image von
+# OpenCloud; eigener Origin, weil die Erweiterung den Origin des Editors
+# prüft und draw.io so nicht im Origin der Dateiablage läuft); übersteuerbar
+# mit domain.hostnames. Nach ADR 0042 folgt draw der Dateiablage (follows).
+hostnames: [cloud, office, draw]
 oidc_clients:
   # Öffentliche Clients (havora-core >= 0.12.0): Die Web-Oberfläche läuft im
   # Browser, die Apps auf den Geräten, keiner kann ein Secret geheim halten.
@@ -159,6 +162,19 @@ files:
   # (ohne Seiten Dritter); OpenCloud liest beides nur beim Start
   - template: opencloud-proxy.yaml.j2
     dest: "{{ home }}/config/proxy.yaml"
+    owner: hv-cloud
+    reload: [havora-cloud-opencloud.service]
+    restart: true
+  # Web-Oberfläche: App-Liste ohne App-Store (web.yaml) und Einstellungen
+  # der Erweiterungen aus dem Image (apps.yaml: draw.io-Adresse, Links im
+  # App-Menü); OpenCloud liest beides nur beim Start
+  - template: web.yaml.j2
+    dest: "{{ home }}/config/web.yaml"
+    owner: hv-cloud
+    reload: [havora-cloud-opencloud.service]
+    restart: true
+  - template: apps.yaml.j2
+    dest: "{{ home }}/config/apps.yaml"
     owner: hv-cloud
     reload: [havora-cloud-opencloud.service]
     restart: true

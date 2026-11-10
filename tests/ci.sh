@@ -33,7 +33,7 @@ test -x /usr/sbin/havora-cloud && test -f /usr/share/man/man8/havora-cloud.8.gz 
 test -x /usr/share/havora/modules/cloud/bin/sync && test -f /usr/lib/systemd/system/havora-cloud-sync.timer
 for f in module.yaml schema.json bin/status quadlet/havora-cloud-opencloud.container \
 	quadlet/havora-cloud-collabora.container quadlet/havora-cloud-antivirus.container templates/opencloud.env.j2 templates/opencloud-proxy.yaml.j2 \
-	templates/csp.yaml.j2 templates/collabora.env.j2 templates/auth.json.j2 templates/status.env.j2 \
+	templates/csp.yaml.j2 templates/web.yaml.j2 templates/apps.yaml.j2 templates/collabora.env.j2 templates/auth.json.j2 templates/status.env.j2 \
 	templates/proxy.caddy.j2; do
 	test -f "/usr/share/havora/modules/cloud/$f"
 done
