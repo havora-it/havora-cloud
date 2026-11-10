@@ -17,10 +17,11 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-image=localhost/havora-debbuild:trixie
+# Mit den Build-Abhängigkeiten von havora-core (Tests im Paketbau)
+image=localhost/havora-debbuild:trixie-py
 
 if ! podman image exists "$image"; then
-	printf 'FROM docker.io/library/debian:trixie\nRUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -qq -y --no-install-recommends build-essential debhelper fakeroot dh-python python3 >/dev/null\n' |
+	printf 'FROM docker.io/library/debian:trixie\nRUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -qq -y --no-install-recommends build-essential debhelper fakeroot dh-python python3 python3-jinja2 python3-jsonschema python3-yaml >/dev/null\n' |
 		podman build -q -t "$image" -f - "$work" >/dev/null
 fi
 
