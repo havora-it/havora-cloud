@@ -2,7 +2,7 @@ havora-cloud (0.8.0) unstable; urgency=medium
 
   * OpenCloud-Apps (Desktop, Android, iOS): Refresh-Token 90d statt
     90 Minuten, gleitend (oidc_clients[].lifespans, havora-core >=
-    0.100.0, umgesetzt von havora-identity >= 0.45.0). Ein Laptop, der
+    0.107.0, umgesetzt von havora-identity >= 0.45.0). Ein Laptop, der
     über Nacht zu war, synchronisiert danach ohne neue Anmeldung weiter.
     Die Web-Oberfläche bleibt bei den Vorgaben von Authelia.
 
