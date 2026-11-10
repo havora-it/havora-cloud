@@ -13,7 +13,7 @@ havora-cloud (0.11.0) unstable; urgency=medium
     bzw. office, solange sie nicht bestehen.
   * VM-E2E: access.exposure cloud.files public (prüft von außen).
 
- -- Thorsten Spille <thorsten.spille@gmail.com>  Tue, 10 Nov 2026 13:49:21 +0100
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Tue, 10 Nov 2026 23:00:00 +0100
 
 havora-cloud (0.9.0) unstable; urgency=medium
 
