@@ -61,7 +61,7 @@ oidc_clients:
     scopes: [openid, profile, email, groups, offline_access]
     # Apps synchronisieren im Hintergrund, oft mit Pausen (Laptop über
     # Nacht zu): Refresh-Token 90 Tage statt 90 min, gleitend (jede
-    # Erneuerung setzt die Laufzeit neu; havora-core >= 0.107.0)
+    # Erneuerung setzt die Laufzeit neu; havora-core >= 0.113.0)
     lifespans: {refresh_token: 90d}
   - id: opencloud-android
     name: Dateiablage (Android-App)
@@ -70,7 +70,7 @@ oidc_clients:
     scopes: [openid, profile, email, groups, offline_access]
     # Apps synchronisieren im Hintergrund, oft mit Pausen (Laptop über
     # Nacht zu): Refresh-Token 90 Tage statt 90 min, gleitend (jede
-    # Erneuerung setzt die Laufzeit neu; havora-core >= 0.107.0)
+    # Erneuerung setzt die Laufzeit neu; havora-core >= 0.113.0)
     lifespans: {refresh_token: 90d}
   - id: opencloud-ios
     name: Dateiablage (iOS-App)
@@ -79,7 +79,7 @@ oidc_clients:
     scopes: [openid, profile, email, groups, offline_access]
     # Apps synchronisieren im Hintergrund, oft mit Pausen (Laptop über
     # Nacht zu): Refresh-Token 90 Tage statt 90 min, gleitend (jede
-    # Erneuerung setzt die Laufzeit neu; havora-core >= 0.107.0)
+    # Erneuerung setzt die Laufzeit neu; havora-core >= 0.113.0)
     lifespans: {refresh_token: 90d}
 healthchecks: [havora-cloud-opencloud, havora-cloud-collabora, havora-cloud-antivirus]
 # Benachrichtigungen (Freigaben, Spaces): ohne havora-mail über smtp, sonst

@@ -450,7 +450,7 @@ def test_package_install_paths():
     assert install == ["module/*", "usr/share/havora/modules/cloud", "sbin/havora-cloud", "usr/sbin"]
     assert (ROOT / "debian" / "havora-cloud.manpages").read_text().split() == ["man/havora-cloud.8"]
     control = (ROOT / "debian" / "control").read_text()
-    assert "havora-core (>= 0.107.0)" in control and "openssl" in control
+    assert "havora-core (>= 0.113.0)" in control and "openssl" in control
 
 
 # --- Virenscan (havora-antivirus) ------------------------------------------

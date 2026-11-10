@@ -26,7 +26,7 @@ Stand 0.3.0:
 | `hv-cloud` in der Gruppe `hv-av-scan` (Socket von clamd; nur mit aktivem havora-antivirus, havora-core ≥ 0.10.2) | `/etc/group` |
 | Routen bei havora-proxy | `/etc/havora/proxy.d/cloud.caddy` |
 | Öffentliche OIDC-Clients `opencloud-web`, `-desktop`, `-android`, `-ios` (ohne Secret, PKCE; havora-core ≥ 0.10.1, havora-identity ≥ 0.7.0) | Konfiguration von havora-identity |
-| Refresh-Token der Apps (`-desktop`, `-android`, `-ios`) 90 Tage gleitend statt 90 min (`lifespans`, ab 0.8.0; havora-core ≥ 0.107.0, wirksam mit havora-identity ≥ 0.45.0) | Konfiguration von havora-identity |
+| Refresh-Token der Apps (`-desktop`, `-android`, `-ios`) 90 Tage gleitend statt 90 min (`lifespans`, ab 0.8.0; havora-core ≥ 0.113.0, wirksam mit havora-identity ≥ 0.45.0) | Konfiguration von havora-identity |
 | Anmeldung an der Registry des Herstellers (nur Bezahlfassungen) | `/srv/hv/cloud/.config/containers/auth.json` (0600) |
 | Dienste in `havora status`: „Dateiablage“, „Office“, „Office in der Dateiablage“, „Virenscan Dateiablage“, „Quarantäne Dateiablage“ | `module/bin/status`, Adressen aus `/srv/hv/cloud/status.env` |
 | Timer `havora-cloud-quarantine.timer` (täglich: abgelaufene Quarantäne verwerfen; aus dem Paket, aktiviert von `apply`) | `/usr/lib/systemd/system`, Befehl `/usr/sbin/havora-cloud` |
