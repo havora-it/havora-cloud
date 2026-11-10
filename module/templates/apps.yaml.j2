@@ -1,0 +1,38 @@
+{%- set cloud = config.cloud -%}
+{%- set ext = cloud.extensions if cloud.edition == 'community' else [] -%}
+{%- set en = cloud.language == 'en' -%}
+{%- set candidates = [
+  ('mail', 'Mail' if en else 'Webmail', 'webmail', 'mail', '#2b6cb0', 10),
+  ('chat', 'Chat', 'chat', 'chat-3', '#0f8a6c', 20),
+  ('vault', 'Passwords' if en else 'Passwörter', 'vault', 'lock-password', '#6b46c1', 30),
+] -%}
+# Von havora verwaltet (Modul cloud) – nicht von Hand ändern.
+# Einstellungen der Web-Erweiterungen aus dem Image havora-cloud/opencloud.
+# Aktiv: {{ ext | join(', ') if ext else 'keine' }} (cloud.extensions). Welche
+# geladen werden, legt das Quadlet fest (Verweise unter /tmp/web-apps):
+# „disabled“ hier wirkt in OpenCloud 7.2 nicht (services/web/pkg/apps).
+{%- if 'drawio' in ext %}
+# draw.io aus demselben Image unter eigener Adresse, nicht embed.diagrams.net
+draw-io:
+  config:
+    url: "https://{{ hostname('draw') }}"
+    theme: minimal
+{%- endif %}
+{%- if 'external_sites' in ext %}
+# App-Menü: Links (neuer Tab, kein iframe) zu den aktiven Modulen
+external-sites:
+  config:
+    sites:
+{%- for module, name, host, icon, color, priority in candidates if module_active(module) %}
+      - name: {{ name | tojson }}
+        url: {{ ('https://' ~ hostname(host) ~ '/') | tojson }}
+        target: external
+        icon: {{ icon | tojson }}
+        color: {{ color | tojson }}
+        priority: {{ priority }}
+{%- else %} []
+{%- endfor %}
+{%- endif %}
+{%- if not ('drawio' in ext or 'external_sites' in ext) %}
+{}
+{%- endif %}

@@ -104,6 +104,23 @@
           ],
           "default": "warn"
         },
+        "extensions": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "drawio",
+              "unzip",
+              "external_sites"
+            ]
+          },
+          "default": [
+            "drawio",
+            "unzip",
+            "external_sites"
+          ],
+          "description": "Erweiterungen der Web-Oberfläche aus dem Image havora-cloud/opencloud (feste Auswahl, nichts zur Laufzeit nachladbar): drawio = Diagramme mit draw.io, lokal unter draw.<domain> ausgeliefert; unzip = ZIP-Archive im Browser entpacken; external_sites = App-Menü mit Links zu Webmail, Chat und Passwörtern (nur aktive Module). Leere Liste: keine. Nur mit edition community"
+        },
         "office": {
           "type": "object",
           "additionalProperties": false,

@@ -1,6 +1,10 @@
 {%- set cloud = config.cloud -%}
 {%- set office = cloud.office.get('edition') in ['code', 'business'] -%}
 {%- set antivirus = config.antivirus is defined and config.antivirus.get('enabled', true) -%}
+{%- set ext = cloud.extensions if cloud.edition == 'community' else [] -%}
+{%- set dirs = {'drawio': ['draw-io', 'drawio-webapp'], 'unzip': ['unzip'], 'external_sites': ['external-sites']} -%}
+{%- set apps = [] -%}
+{%- for e in ext %}{% for d in dirs[e] %}{% if apps.append(d) %}{% endif %}{% endfor %}{% endfor -%}
 # Dateiablage OpenCloud. Nur auf 127.0.0.1:9200 für havora-proxy
 # (cloud.<domain>). Einstellungen in %h/opencloud.env (0600), Secrets der
 # Dienste in %h/config/opencloud.yaml (opencloud init beim ersten Start).
@@ -57,9 +61,13 @@ Volume=%h/cache:/cache
 Volume=/etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
 EnvironmentFile=%h/opencloud.env
 Environment=TZ={{ config.customer.timezone }}
-# Erste Einrichtung: Secrets der Dienste (Ausgabe mit Passwort nicht ins Journal)
+# Erste Einrichtung: Secrets der Dienste (Ausgabe mit Passwort nicht ins
+# Journal). Web-Erweiterungen (cloud.extensions) aus dem Image
+# (/usr/share/havora/web-apps): nur die gewählten als Verweis unter
+# /tmp/web-apps (WEB_ASSET_APPS_PATH), denn „disabled“ in apps.yaml wirkt in
+# OpenCloud 7.2 nicht; ohne das Verzeichnis (Bezahlfassung) keine
 Entrypoint=/bin/sh
-Exec=-c "test -s /etc/opencloud/opencloud.yaml || opencloud init --insecure no >/dev/null; exec opencloud server"
+Exec=-c "test -s /etc/opencloud/opencloud.yaml || opencloud init --insecure no >/dev/null; if test -d /usr/share/havora/web-apps; then mkdir -p /tmp/web-apps && for a in {{ apps | join(' ') }}; do ln -sfn /usr/share/havora/web-apps/$$a /tmp/web-apps/$$a; done; export WEB_ASSET_APPS_PATH=/tmp/web-apps; fi; exec opencloud server"
 ReadOnly=true
 Tmpfs=/tmp:mode=1777
 NoNewPrivileges=true
