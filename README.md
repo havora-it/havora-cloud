@@ -6,7 +6,7 @@ Dateiablage und Office im Browser von Havora Workspace, Modul `cloud` für `havo
 
 Stand 0.3.0:
 - OpenCloud läuft rootless im Container `havora-cloud-opencloud`, Collabora in `havora-cloud-collabora`, beide beim Dienstnutzer `hv-cloud`, nur auf `127.0.0.1:9200` bzw. `127.0.0.1:9980`.
-- Öffentlich unter `cloud.<domain>` (Dateiablage), `office.<domain>` (Collabora) und `draw.<domain>` (draw.io, nur mit der Erweiterung) über havora-proxy.
+- Unter `cloud.<domain>` (Dateiablage), `office.<domain>` (Collabora) und `draw.<domain>` (draw.io, nur mit der Erweiterung) über havora-proxy. Standard **intern** (WireGuard, internes Netz), siehe „Erreichbarkeit“.
 - Anmeldung nur per SSO über Authelia (havora-identity, 2FA Pflicht). Kein lokales Konto, kein Admin-Konto in OpenCloud, keine Anmeldung mit Passwort (WebDAV nur mit Token).
 - Konten entstehen bei der ersten Anmeldung eines AD-Nutzers aus den Claims, Rollen kommen aus seinen AD-Gruppen.
 - **Gesperrte AD-Konten** (ADR 0034, A7/A8): Authelia lässt ein gesperrtes Konto nicht mehr an; App-Tokens (WebDAV, Sync mit Token) prüft OpenCloud aber nicht gegen das AD. `bin/sync` (`havora-cloud-sync.timer`, alle 15 min, root) liest die Nutzerkonten aus dem AD und löscht für jedes gesperrte Konto alle App-Tokens: `opencloud auth-app create --user-name <name> --expiration 5m` im Container (die CLI stellt mit dem Dienstkonto von OpenCloud ein kurzlebiges Token für den Nutzer aus, ein Admin-Konto braucht es nicht), damit `GET`/`DELETE /auth-app/tokens` über 127.0.0.1:9200, das eigene Token zuletzt. Gesperrte Konten prüft der Abgleich 24 Stunden lang bei jedem Lauf (`/var/lib/havora-cloud/disabled.json`, root 0700; bis 0.6.1 unter `/srv/hv/cloud/.sync`, das der erste Lauf nach dem Update übernimmt – nur Dateien von root ohne Symlinks, sonst Neuabgleich – und entfernt), danach nicht mehr; eine erneute Sperre nach Freigabe beginnt von vorn. Gelöschte Tokens kommen nach einer Freigabe nicht zurück. Konto, Dateien und Freigaben bleiben unverändert. Sitzungen im Browser und in den Apps hängen an Authelia (Access-Token, Refresh-Token); das Konto selbst sperrt der Abgleich nicht (`accountEnabled` bräuchte ein Admin-Konto in OpenCloud, offen). Ergebnis in `/var/lib/havora-cloud/state.json`, Dienst „Dateiablage Abgleich“ in `havora status`.
@@ -42,6 +42,21 @@ Replikation (bashclub-zsync) und Update-Snapshots erfassen `cloud`, `cloud/data`
 - **Wege über den Proxy:** OpenCloud holt die OIDC-Konfiguration von `sso.<domain>` und die WOPI-Discovery von `office.<domain>`, Collabora ruft WOPI unter `cloud.<domain>/wopi` auf. Beide erreichen dafür havora-proxy auf dem Host über `Network=pasta:--map-host-loopback,<adresse>` und `AddHost=…:<adresse>`: OpenCloud wie havora-vault mit `169.254.1.3`, Collabora mit `198.18.0.3`, weil Collabora Verbindungen zu link-local-Adressen sperrt (Schutz vor Zugriffen auf Metadaten-Dienste der Cloud-Anbieter; `198.18.0.0/15` ist für Messungen reserviert und wird nicht geroutet). Zertifikate: `/etc/ssl/certs/ca-certificates.crt` des Hosts; nach einem Wechsel der eigenen Wurzeln (`update-ca-certificates`) beide Container neu starten.
 - **WOPI:** OpenCloud prüft die Unterschrift von Collabora (Proof-Key, `/srv/hv/cloud/collabora/proof_key`, beim ersten Start erzeugt); WOPI-Aufrufe ohne sie weist es auch mit gültigem Token ab. Collabora nimmt WOPI nur von `cloud.<domain>` an (`aliasgroup1`), externe Inhalte in Dokumenten nur von dort, REST-Aufrufe nur von 127.0.0.1.
 - Logs ins Journal (`LogDriver=journald`, Kennungen `opencloud` und `coolwsd`).
+
+## Erreichbarkeit (ADR 0042, ab 0.11.0)
+
+Die Namen stehen in `module.yaml` unter `exposure`, nicht mehr unter `hostnames`:
+
+| Dienst | Klasse | Namen | Bedingung |
+|---|---|---|---|
+| `cloud.files` | `optional`, Standard intern; `needs` `cloud.office`, `cloud.draw`, `identity.sso` | `cloud` | – |
+| `cloud.office` | `follows` | `office` | `cloud.office.edition` ist `code` oder `business` |
+| `cloud.draw` | `follows` | `draw` | Erweiterung `drawio` in `cloud.extensions`, Community-Fassung |
+
+- Öffentlich schalten: `havora exposure set cloud.files public`. Dann sind auch `office` und `draw` (falls vorhanden) und das SSO öffentlich.
+- Intern: Dateiablage, Sync-Client und Apps nur im Büro bzw. über VPN. **Freigabelinks an Externe gehen dann nicht** (ADR 0042, F5).
+- Die Caddy-Blöcke nutzen `import havora-{{ visibility('…') }}`. Interne Namen stehen nicht im öffentlichen DNS; unbound beantwortet sie (Split-DNS).
+- Ohne Collabora bzw. Erweiterung gibt es den Dienst nicht: kein Name im DNS-Soll, keine Site.
 
 ## Antwortdatei
 

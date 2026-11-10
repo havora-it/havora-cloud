@@ -1,20 +1,21 @@
 {%- set office = config.cloud.office.get('edition') in ['code', 'business'] -%}
 {%- set drawio = 'drawio' in config.cloud.extensions and config.cloud.edition == 'community' -%}
 # Von havora verwaltet (Modul cloud) – nicht von Hand ändern.
-# Dateiablage (OpenCloud) öffentlich; Anmeldung über Authelia macht
-# OpenCloud selbst (OIDC), WOPI für Collabora unter /wopi.
+# Dateiablage (OpenCloud), Standard intern (exposure cloud.files, ADR 0042);
+# öffentlich mit havora exposure set cloud.files public. Anmeldung über
+# Authelia macht OpenCloud selbst (OIDC), WOPI für Collabora unter /wopi.
 {{ hostname('cloud') }} {
-	import havora-public
+	import havora-{{ visibility('cloud') }}
 	reverse_proxy 127.0.0.1:9200
 }
 {%- if office %}
 
-# Office im Browser (Collabora Online) öffentlich, ohne Admin-Konsole,
-# Metriken und REST-Schnittstellen (Umwandeln, Auslesen): die braucht die
-# Dateiablage nicht, und Collabora sähe hinter dem Proxy jede Anfrage als
-# lokal an
+# Office im Browser (Collabora Online), erreichbar wie die Dateiablage
+# (follows), ohne Admin-Konsole, Metriken und REST-Schnittstellen
+# (Umwandeln, Auslesen): die braucht die Dateiablage nicht, und Collabora
+# sähe hinter dem Proxy jede Anfrage als lokal an
 {{ hostname('office') }} {
-	import havora-public
+	import havora-{{ visibility('office') }}
 	@office_blocked path /cool/adminws* /cool/getMetrics* /cool/convert-to* /lool/convert-to* /cool/extract-* /cool/transform-* /cool/render-search-result*
 	error @office_blocked "nicht freigegeben" 403
 	@office_admin path_regexp ^/browser/[^/]+/admin/
@@ -32,9 +33,9 @@
 # Daten; das Diagramm kommt per postMessage aus der Dateiablage). Eigene CSP
 # statt der von OpenCloud: nur der eigene Origin, einbettbar nur von der
 # Dateiablage; so lädt draw.io nichts von Dritten (Schriften, Export,
-# Speicherdienste, Fehlerberichte).
+# Speicherdienste, Fehlerberichte). Erreichbar wie die Dateiablage (follows).
 {{ hostname('draw') }} {
-	import havora-public
+	import havora-{{ visibility('draw') }}
 	header {
 		Content-Security-Policy "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' data: blob:; worker-src 'self' blob:; frame-src 'self' blob:; child-src 'self' blob:; media-src 'self' data: blob:; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors https://{{ hostname('cloud') }}"
 		-X-Frame-Options

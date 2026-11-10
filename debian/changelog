@@ -1,3 +1,20 @@
+havora-cloud (0.11.0) unstable; urgency=medium
+
+  * Erreichbarkeit nach ADR 0042: exposure statt hostnames. cloud.files
+    (cloud.<domain>) optional, Standard intern; office (Collabora) und
+    draw (draw.io) folgen der Dateiablage (follows) und bestehen nur mit
+    Collabora bzw. der Erweiterung drawio (when). Bisher stand draw.<domain>
+    auch ohne Erweiterung im DNS-Soll. Öffentlich mit
+    havora exposure set cloud.files public (zieht office, draw und das SSO
+    mit). Folge bei intern: Freigabelinks an Externe gehen nicht (F5).
+  * Caddy-Blöcke mit import havora-{{ visibility(…) }} statt
+    havora-public.
+  * Depends havora-core (>= 0.124.0): keine Warnung für needs auf draw
+    bzw. office, solange sie nicht bestehen.
+  * VM-E2E: access.exposure cloud.files public (prüft von außen).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Tue, 10 Nov 2026 23:00:00 +0100
+
 havora-cloud (0.10.0) unstable; urgency=medium
 
   * OpenCloud-Apps (Desktop, Android, iOS): Refresh-Token 90d statt
