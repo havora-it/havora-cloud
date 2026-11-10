@@ -109,10 +109,21 @@ def authelia_cookies(user):
     return b.cookies
 
 
+def resource(d, name):
+    """Eintrag in der Dateiliste; bestätigt unterwegs die Zustimmung bei Authelia (erste Anmeldung im Browser)."""
+    for button in d.find_elements(By.ID, "openid-consent-accept") + d.find_elements(
+            By.XPATH, "//button[normalize-space()='Accept' or normalize-space()='ACCEPT' or "
+                      "normalize-space()='Akzeptieren' or normalize-space()='AKZEPTIEREN']"):
+        if button.is_displayed():
+            button.click()
+            print("OK Zustimmung bei Authelia im Browser bestätigt")
+            return None
+    return d.find_element(By.CSS_SELECTOR, f'[data-test-resource-name="{name}"]')
+
+
 def open_file(d, name):
     d.get(f"https://{host('cloud')}/")
-    el = wait(lambda: d.find_element(By.CSS_SELECTOR, f'[data-test-resource-name="{name}"]'), 180,
-              f"{name} in der Dateiliste", d)
+    el = wait(lambda: resource(d, name), 180, f"{name} in der Dateiliste", d)
     el.click()
 
 
@@ -181,8 +192,7 @@ def main(user="e2e-bert"):
         drain(d)
         # unzip: Kontextmenü „Hier entpacken“
         d.get(f"https://{host('cloud')}/")
-        row = wait(lambda: d.find_element(By.CSS_SELECTOR, f'[data-test-resource-name="{ARCHIVE}"]'), 120,
-                   f"{ARCHIVE} in der Dateiliste", d)
+        row = wait(lambda: resource(d, ARCHIVE), 120, f"{ARCHIVE} in der Dateiliste", d)
         ActionChains(d).context_click(row).perform()
         item = wait(lambda: [e for e in d.find_elements(By.CSS_SELECTOR, ".action-menu-item")
                              if re.search(r"ntpacken|Extract", e.text) and e.is_displayed()], 30,

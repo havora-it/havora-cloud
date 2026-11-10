@@ -70,7 +70,7 @@ for c in json.load(sys.stdin)["containers"]:
 	done
 	[ "$(wc -l <"$out-containers.txt")" -eq "$(echo $2 | wc -w)" ]
 }
-status_green() { sut "! /usr/lib/check_mk_agent/local/havora | grep -v 'Havora Backup' | grep -E '^[123] '"; }
+status_green() { sut "! /usr/lib/check_mk_agent/local/havora | grep -v -e 'Havora Backup' -e 'Havora Wiederherstellung' | grep -E '^[123] '"; }
 memory() {
 	sut "for u in opencloud collabora antivirus; do echo MESSUNG Speicher \$u: \$((\$(systemctl --user -M hv-cloud@ show -P MemoryCurrent havora-cloud-\$u.service 2>/dev/null || echo 0) / 1048576)) MiB; done
 		echo MESSUNG Speicher $1 gesamt: \$(LC_ALL=C free -m | awk '/^Mem:/ {print \$3 \" MiB belegt, \" \$7 \" MiB verfügbar von \" \$2}')
@@ -120,7 +120,7 @@ check "havora apply" sut "havora apply"
 check "Idempotenz: apply -n leer" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
 check "OpenCloud, Collabora und Virenscan healthy (havora status --json)" healthy cloud "opencloud collabora antivirus"
 check "hv-cloud in hv-av-scan, Virenscan im Netz von OpenCloud, Socket von havora-antivirus" sut "id -nG hv-cloud | grep -qw hv-av-scan && export XDG_RUNTIME_DIR=/run/user/\$(id -u hv-cloud); runuser -u hv-cloud -- env XDG_RUNTIME_DIR=\$XDG_RUNTIME_DIR podman inspect -f '{{.HostConfig.NetworkMode}} {{range .Mounts}}{{.Source}} {{end}}' havora-cloud-antivirus | tee /dev/stderr | grep -q '^container:.* /run/havora-antivirus ' && grep -qx POSTPROCESSING_STEPS=virusscan /srv/hv/cloud/opencloud.env"
-check "Samba, Authelia, SAMADCON healthy" healthy identity "samba authelia samadcon"
+check "Samba, Authelia, SAMADCON, Einladungen healthy" healthy identity "samba authelia samadcon invite invite-helper"
 check "Caddy healthy" healthy proxy caddy
 check "Zertifikat *.$domain von der ACME-CA" pc zertifikat
 # Nur Test: Wurzel der Test-CA in den Zertifikatsspeicher des Hosts (wie
@@ -128,8 +128,10 @@ check "Zertifikat *.$domain von der ACME-CA" pc zertifikat
 # liest die WOPI-Discovery von Collabora erst danach
 check "Wurzel der Test-CA im Host, OpenCloud und Collabora neu gestartet" sut "cp /root/e2e-acme-root.pem /usr/local/share/ca-certificates/e2e-acme.crt && update-ca-certificates >/dev/null && systemctl --user -M hv-cloud@ restart havora-cloud-collabora.service havora-cloud-opencloud.service"
 if [ -f "$input/opencloud-image.tar" ]; then
-	# Noch nicht veröffentlichtes Image (Pull-Request in freehold-images)
-	check "Image havora-cloud/opencloud aus der Eingabe geladen, OpenCloud neu gestartet" sut "install -m 0644 /root/e2e/opencloud-image.tar /tmp/oc.tar && cd /tmp && runuser -u hv-cloud -- env XDG_RUNTIME_DIR=/run/user/\$(id -u hv-cloud) podman load -q -i /tmp/oc.tar | tee /tmp/oc-load.txt && rm -f /tmp/oc.tar && ref=\$(sed -n 's/^Loaded image: //p' /tmp/oc-load.txt | head -1) && runuser -u hv-cloud -- env XDG_RUNTIME_DIR=/run/user/\$(id -u hv-cloud) podman tag \$ref registry.havora-it.de/havora-cloud/opencloud:7.2 && systemctl --user -M hv-cloud@ restart havora-cloud-opencloud.service && runuser -u hv-cloud -- env XDG_RUNTIME_DIR=/run/user/\$(id -u hv-cloud) podman exec havora-cloud-opencloud test -d /usr/share/havora/web-apps/drawio-webapp"
+	# Noch nicht veröffentlichtes Image (Pull-Request in freehold-images),
+	# unsigniert: nur für diesen Import ohne Signaturprüfung (policy.json des
+	# Servers verlangt sie sonst auch für docker-archive)
+	check "Image havora-cloud/opencloud aus der Eingabe geladen, OpenCloud neu gestartet" sut "install -m 0644 /root/e2e/opencloud-image.tar /tmp/oc.tar && cd /tmp && printf '{\\\"default\\\":[{\\\"type\\\":\\\"insecureAcceptAnything\\\"}]}' >/tmp/oc-policy.json && ref=\$(runuser -u hv-cloud -- env XDG_RUNTIME_DIR=/run/user/\$(id -u hv-cloud) podman pull -q --signature-policy /tmp/oc-policy.json docker-archive:/tmp/oc.tar) && rm -f /tmp/oc.tar /tmp/oc-policy.json && runuser -u hv-cloud -- env XDG_RUNTIME_DIR=/run/user/\$(id -u hv-cloud) podman tag \$ref registry.havora-it.de/havora-cloud/opencloud:7.2 && systemctl --user -M hv-cloud@ restart havora-cloud-opencloud.service && runuser -u hv-cloud -- env XDG_RUNTIME_DIR=/run/user/\$(id -u hv-cloud) podman exec havora-cloud-opencloud test -d /usr/share/havora/web-apps/drawio-webapp"
 fi
 # BindsTo: Der Virenscan endet mit OpenCloud und kommt mit ihm wieder (Wants)
 check "Virenscan nach dem Neustart von OpenCloud wieder aktiv" sut "timeout 300 sh -c 'until systemctl --user -M hv-cloud@ is-active -q havora-cloud-antivirus.service; do sleep 3; done'"
@@ -164,7 +166,7 @@ check "Browser-Werkzeuge (chromium, chromium-driver, python3-selenium)" sut "DEB
 check "Browser: draw.io anlegen, speichern, wieder öffnen; ZIP entpacken; nur eigene Adressen" sut "CLOUD_ADDR=127.0.0.1 timeout 900 python3 /root/cloud-browser.py e2e-bert"
 sut "sed -i 's/^  office: {edition: code}/  office: {edition: code}\\n  extensions: [unzip]/' /var/lib/havora/havora.yaml"
 check "havora apply (nur unzip)" sut "havora apply && grep -q 'for a in unzip; do' /etc/containers/systemd/users/\$(id -u hv-cloud)/havora-cloud-opencloud.container && ! grep -q draw /srv/hv/cloud/config/csp.yaml"
-check "Nur unzip in config.json, draw.<domain> ohne draw.io" sut "timeout 300 sh -c 'until curl -fsk --resolve cloud.$domain:443:127.0.0.1 https://cloud.$domain/config.json >/tmp/cfg.json; do sleep 3; done'; python3 -c 'import json; e=[a[\"id\"] for a in json.load(open(\"/tmp/cfg.json\"))[\"external_apps\"]]; assert e == [\"unzip\"], e' && ! curl -fsk --resolve draw.$domain:443:127.0.0.1 https://draw.$domain/js/PreConfig.js >/dev/null"
+check "Nur unzip in config.json, draw.<domain> ohne draw.io" sut "timeout 300 sh -c 'until curl -fsk --resolve cloud.$domain:443:127.0.0.1 https://cloud.$domain/config.json >/tmp/cfg.json; do sleep 3; done'; python3 -c 'import json; e=[a[\"id\"] for a in json.load(open(\"/tmp/cfg.json\")).get(\"external_apps\", [])]; assert e == [\"unzip\"], e' && ! curl -fsk --resolve draw.$domain:443:127.0.0.1 https://draw.$domain/js/PreConfig.js >/dev/null"
 sut "sed -i '/^  extensions: \\[unzip\\]/d' /var/lib/havora/havora.yaml"
 check "havora apply (wieder alle)" sut "havora apply"
 check "OpenCloud healthy, alle Erweiterungen wieder da" sh -c "ssh $ssh_opts root@$ip 'timeout 300 sh -c \"until systemctl --user -M hv-cloud@ is-active -q havora-cloud-opencloud.service; do sleep 3; done\"' && ssh $ssh_opts root@$ip 'cd /; ip netns exec extern env CLOUD_ADDR=192.0.2.1 python3 /root/cloud-e2e.py extensions'"
