@@ -86,6 +86,23 @@ def smtp_helper(config, module):
     return smtp
 
 
+def fake_visibility(config):
+    """Nachbau von visibility() (havora-core >= 0.109.0) für dieses Modul: office und draw
+    folgen der Dateiablage (follows), Standard intern; Namen inaktiver Dienste sind ein Fehler."""
+    def visibility(label):
+        assert label in ("cloud", "office", "draw"), label
+        if label == "office":
+            assert condition(service("office")["when"], config), "office ist nicht aktiv"
+        if label == "draw":
+            assert condition(service("draw")["when"], config), "draw ist nicht aktiv"
+        return ((config.get("access") or {}).get("exposure") or {}).get("cloud.files", "internal")
+    return visibility
+
+
+def service(sid):
+    return next(e for e in META["exposure"] if e["id"] == sid)
+
+
 def env(directory, config):
     def hostname(name):
         return f"{config['domain']['hostnames'].get(name, name)}.{config['domain']['primary']}"
@@ -96,7 +113,7 @@ def env(directory, config):
     e.filters["network"] = lambda v: str(ipaddress.ip_interface(v).network)
     e.filters["b64encode"] = lambda v: base64.b64encode(str(v).encode()).decode()
     e.globals.update(config=config, facts=FACTS, module=META, home="/srv/hv/cloud", hostname=hostname,
-                     secret=lambda name: f"geheim-{name}", oidc_clients=[],
+                     secret=lambda name: f"geheim-{name}", oidc_clients=[], visibility=fake_visibility(config),
                      smtp=smtp_helper(config, "cloud"), smtp_local=lambda: "mail" in config,
                      # Module mit eigenem Abschnitt gelten als aktiv (wie smtp_local)
                      module_active=lambda name: name in config)
@@ -145,7 +162,10 @@ def test_module_contract():
     assert META["name"] == "cloud" and META["package"] == "havora-cloud" and META["tier"] == "optional"
     assert META["user"] == "hv-cloud"
     assert META["requires"] == ["host", "identity", "proxy"]
-    assert META["hostnames"] == ["cloud", "office", "draw"]
+    # Namen nur unter exposure (ADR 0042)
+    assert "hostnames" not in META and "internal_hostnames" not in META
+    assert [(e["id"], e["class"], e["hostnames"]) for e in META["exposure"]] == [
+        ("files", "optional", ["cloud"]), ("office", "follows", ["office"]), ("draw", "follows", ["draw"])]
     datasets = {d["name"]: d.get("properties", {}) for d in META["datasets"]}
     assert datasets == {"cloud": {}, "cloud/data": {"recordsize": "1M"}, "cloud/state": {"recordsize": "16K"},
                         "cloud/cache": {"com.sun:auto-snapshot": "false", "bashclub:zsync": "false"}}
@@ -160,7 +180,7 @@ def test_module_contract():
 
 def test_module_yaml_against_core_schema_shape():
     allowed = {"name", "package", "tier", "user", "groups", "subids", "datasets", "requires", "publish", "hostnames",
-               "oidc_clients", "databases", "smtp", "secrets", "healthchecks", "notices", "checks", "status_checks",
+               "exposure", "oidc_clients", "databases", "smtp", "secrets", "healthchecks", "notices", "checks", "status_checks",
                "files", "quadlets", "enable", "portal"}
     assert set(META) <= allowed
     for notice in META["notices"]:
@@ -295,11 +315,26 @@ def test_collabora_environment():
     assert set(post) == {"127.0.0.1/32", "::1/128"} and len(post) == 5
 
 
+def public(config=None):
+    config = copy.deepcopy(config or CONFIG)
+    config["access"]["exposure"] = {"cloud.files": "public"}
+    return config
+
+
+@pytest.mark.parametrize("visibility", ["internal", "public"])
+def test_proxy_route_follows_exposure(visibility):
+    """Standard intern; mit cloud.files public alle drei Sites öffentlich (office, draw folgen)."""
+    route = render("proxy.caddy.j2", public() if visibility == "public" else CONFIG)
+    for name in ("cloud", "office", "draw"):
+        assert f"{name}.muster.de {{\n\timport havora-{visibility}\n" in route
+    assert "havora-public" not in route if visibility == "internal" else "havora-internal" not in route
+
+
 def test_proxy_route():
     route = render("proxy.caddy.j2")
     assert route.startswith("# Von havora verwaltet")
-    assert "cloud.muster.de {\n\timport havora-public\n\treverse_proxy 127.0.0.1:9200\n}" in route
-    assert "office.muster.de {\n\timport havora-public\n" in route and "reverse_proxy 127.0.0.1:9980" in route
+    assert "cloud.muster.de {\n\timport havora-internal\n\treverse_proxy 127.0.0.1:9200\n}" in route
+    assert "office.muster.de {\n\timport havora-internal\n" in route and "reverse_proxy 127.0.0.1:9980" in route
     assert "/cool/adminws*" in route and "/cool/convert-to*" in route and "path_regexp ^/browser/[^/]+/admin/" in route
     assert route.count("{") == route.count("}")
     off = render("proxy.caddy.j2", configured(office={}))
@@ -313,7 +348,7 @@ def test_proxy_drawio():
     route = render("proxy.caddy.j2")
     block = route[route.index("draw.muster.de {"):]
     assert block.count("{") == block.count("}")
-    assert "\timport havora-public\n" in block
+    assert "\timport havora-internal\n" in block
     # rewrite und uri nacheinander (zwei rewrite wären in Caddy eine Gruppe, nur eins griffe)
     assert ("rewrite * /assets/apps/drawio-webapp{uri}\n\t\turi path_regexp ^/assets/apps/drawio-webapp/$ "
             "/assets/apps/drawio-webapp/index.html\n\t\treverse_proxy 127.0.0.1:9200") in block
@@ -685,3 +720,56 @@ def test_apps_yaml_without_extensions():
     for config in (configured(extensions=[]), configured(extensions=["unzip"]),
                    configured(edition="enterprise", enterprise={"image": "reg.example/oc/ee:7.2"})):
         assert yaml.safe_load(render("apps.yaml.j2", config)) == {}
+
+
+# --- Erreichbarkeit (ADR 0042) ------------------------------------------------------
+
+
+def test_exposure_declaration():
+    files, office, draw = META["exposure"]
+    assert files.get("default", "internal") == "internal"
+    assert files["needs"] == ["cloud.office", "cloud.draw", "identity.sso"]
+    for entry in META["exposure"]:
+        for key in ("label", "reason") + (("if_internal",) if entry["class"] == "optional" else ()):
+            assert entry[key]["de"] and entry[key]["en"], (entry["id"], key)
+        assert "ports" not in entry
+    # F5: Folge bei intern nennt die Freigabelinks
+    assert "Freigabelinks an Externe gehen dann nicht" in files["if_internal"]["de"]
+    # office nur mit Collabora, draw nur mit der Erweiterung (Community)
+    assert condition(office["when"], CONFIG) and not condition(office["when"], configured(office={}))
+    assert not condition(office["when"], configured(office={"edition": "off"}))
+    assert condition(draw["when"], CONFIG) and not condition(draw["when"], configured(extensions=["unzip"]))
+    assert not condition(draw["when"], configured(edition="enterprise"))
+
+
+def core_state(config):
+    """Wirksamer Stand mit dem echten havora-core (HAVORA_CORE_SRC, >= 0.109.0)."""
+    import shutil
+    import tempfile
+    exposure = pytest.importorskip("havora.exposure")
+    from havora.modules import load_modules
+    work = Path(tempfile.mkdtemp())
+    try:
+        shutil.copytree(MODULE, work / "cloud")
+        state = exposure.compute(copy.deepcopy(config), load_modules(work))
+    finally:
+        shutil.rmtree(work)
+    return {k: v["visibility"] for k, v in state["services"].items()}, \
+        {k: v["visibility"] for k, v in state["labels"].items()}
+
+
+def test_exposure_with_core():
+    services, labels = core_state(CONFIG)
+    assert services == {"cloud.files": "internal", "cloud.office": "internal", "cloud.draw": "internal"}
+    assert labels == {"cloud": "internal", "office": "internal", "draw": "internal"}
+    # exposure set cloud.files public öffnet cloud, office und draw
+    services, labels = core_state(public())
+    assert set(services.values()) == {"public"} and set(labels.values()) == {"public"}
+    # Ohne Collabora bzw. Erweiterung keine Namen office bzw. draw (kein DNS-Eintrag)
+    services, labels = core_state(public(configured(office={}, extensions=["unzip"])))
+    assert services == {"cloud.files": "public"} and labels == {"cloud": "public"}
+
+
+def test_module_lint_with_core():
+    modules = pytest.importorskip("havora.modules")
+    assert modules.lint_module(MODULE) == []

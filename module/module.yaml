@@ -1,8 +1,8 @@
 # Dateiablage und Office im Browser (Paket havora-cloud): OpenCloud
 # (Dateien, Freigaben, Spaces) und Collabora Online (Dokumente bearbeiten
 # per WOPI), rootless in den Containern havora-cloud-opencloud und
-# havora-cloud-collabora des Dienstnutzers hv-cloud, öffentlich unter
-# cloud.<domain> und office.<domain> über havora-proxy. Anmeldung nur per
+# havora-cloud-collabora des Dienstnutzers hv-cloud, unter cloud.<domain>
+# und office.<domain> über havora-proxy (Standard intern, ADR 0042). Anmeldung nur per
 # SSO (OIDC über Authelia aus havora-identity, 2FA Pflicht), Konten und
 # Rollen aus dem AD über die Claims (Gruppen). Uploads prüft der Dienst
 # antivirus von OpenCloud (Container havora-cloud-antivirus) mit clamd aus
@@ -39,12 +39,46 @@ datasets:
 # identity: Authelia als OIDC-Provider; proxy: cloud.<domain>,
 # office.<domain> und Weg zu sso.<domain>
 requires: [host, identity, proxy]
-# cloud.<domain> (OpenCloud), office.<domain> (Collabora), draw.<domain>
-# (draw.io für die Erweiterung draw-io, statisch aus dem Image von
-# OpenCloud; eigener Origin, weil die Erweiterung den Origin des Editors
+# Erreichbarkeit (ADR 0042, havora-core >= 0.124.0): Namen nur hier, nicht
+# unter hostnames. cloud.<domain> (OpenCloud), office.<domain> (Collabora),
+# draw.<domain> (draw.io für die Erweiterung draw-io, statisch aus dem Image
+# von OpenCloud; eigener Origin, weil die Erweiterung den Origin des Editors
 # prüft und draw.io so nicht im Origin der Dateiablage läuft); übersteuerbar
-# mit domain.hostnames. Nach ADR 0042 folgt draw der Dateiablage (follows).
-hostnames: [cloud, office, draw]
+# mit domain.hostnames. Standard intern; office und draw folgen der
+# Dateiablage und bestehen nur mit Collabora bzw. der Erweiterung.
+exposure:
+  - id: files
+    class: optional
+    default: internal
+    hostnames: [cloud]
+    needs: [cloud.office, cloud.draw, identity.sso]
+    label: {de: Dateiablage (OpenCloud), en: File storage (OpenCloud)}
+    reason:
+      de: Dateien, Sync-Client und Apps ohne VPN; Freigabelinks an Externe
+      en: Files, sync client and apps without VPN; share links for external people
+    if_internal:
+      de: >-
+        Dateiablage, Sync-Client und Apps nur im Büro bzw. über VPN.
+        Freigabelinks an Externe gehen dann nicht.
+      en: >-
+        File storage, sync client and apps only in the office or via VPN.
+        Share links for external people do not work.
+  - id: office
+    class: follows
+    when: "config.cloud.office.get('edition') in ['code', 'business']"
+    hostnames: [office]
+    label: {de: Office im Browser (Collabora), en: Office in the browser (Collabora)}
+    reason:
+      de: Der Browser lädt den Editor direkt von dieser Adresse.
+      en: The browser loads the editor directly from this address.
+  - id: draw
+    class: follows
+    when: "'drawio' in config.cloud.extensions and config.cloud.edition == 'community'"
+    hostnames: [draw]
+    label: {de: draw.io in der Dateiablage, en: draw.io in file storage}
+    reason:
+      de: Der Browser lädt den Diagramm-Editor direkt von dieser Adresse.
+      en: The browser loads the diagram editor directly from this address.
 oidc_clients:
   # Öffentliche Clients (havora-core >= 0.12.0): Die Web-Oberfläche läuft im
   # Browser, die Apps auf den Geräten, keiner kann ein Secret geheim halten.
