@@ -10,7 +10,7 @@
 name: cloud
 package: havora-cloud
 # Nicht in der Minimalausstattung (ADR 0024): havora module enable cloud
-tier: optional
+tier: standard
 user: hv-cloud
 # Socket von clamd (/run/havora-antivirus, 0750 hv-antivirus:hv-av-scan) für
 # den Virenscan der Uploads; nur, wenn havora-antivirus aktiv ist (die
