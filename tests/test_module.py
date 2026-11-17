@@ -159,7 +159,7 @@ def quadlet(name, config=None):
 
 
 def test_module_contract():
-    assert META["name"] == "cloud" and META["package"] == "havora-cloud" and META["tier"] == "optional"
+    assert META["name"] == "cloud" and META["package"] == "havora-cloud" and META["tier"] == "standard"
     assert META["user"] == "hv-cloud"
     assert META["requires"] == ["host", "identity", "proxy"]
     # Namen nur unter exposure (ADR 0042)
@@ -526,7 +526,7 @@ def test_package_install_paths():
     assert install == ["module/*", "usr/share/havora/modules/cloud", "sbin/havora-cloud", "usr/sbin"]
     assert (ROOT / "debian" / "havora-cloud.manpages").read_text().split() == ["man/havora-cloud.8"]
     control = (ROOT / "debian" / "control").read_text()
-    assert "havora-core (>= 0.124.0)" in control and "openssl" in control
+    assert "havora-core (>= 0.138.0)" in control and "openssl" in control
 
 
 # --- Virenscan (havora-antivirus) ------------------------------------------
