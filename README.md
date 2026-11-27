@@ -181,7 +181,7 @@ python3 ../freehold-ci/lint/quadlet-lint.py --dryrun module/quadlet
 ### E2E auf der VM
 
 ```
-tests/vm/eingabe.sh <arbeitsbereich> <eingabe>   # lokal: Pakete bauen (core, firewall, crowdsec, proxy, identity, antivirus, cloud)
+tests/vm/eingabe.sh <arbeitsbereich> <eingabe>   # lokal: Pakete bauen (core, firewall, crowdsec, proxy, identity, valkey, antivirus, cloud)
 tests/vm/run-e2e.sh <eingabe> [--keep]           # auf dem Proxmox der Sandbox, VM 9285 (10.91.0.185), 16 GB RAM; VMID/IP/MAC/PORT übersteuerbar
 ALT_CLOUD_REF=origin/main tests/vm/eingabe.sh …  # zusätzlich <eingabe>/alt/: run-e2e.sh prüft dann Umstieg alt → neu und Rückfall
 ```

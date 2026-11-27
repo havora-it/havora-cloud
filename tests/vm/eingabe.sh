@@ -4,10 +4,10 @@
 #
 # Aufruf: eingabe.sh <arbeitsbereich> <ziel>
 #   <arbeitsbereich>: Verzeichnis mit freehold-core, freehold-firewall,
-#     freehold-crowdsec, freehold-proxy, freehold-identity,
+#     freehold-crowdsec, freehold-proxy, freehold-identity, freehold-valkey,
 #     freehold-antivirus, freehold-vm (Git-Repos); gebaut wird je
 #     REF_<REPO> (Standard origin/main), dieses Repo im aktuellen Stand
-#   REF_CORE, REF_FIREWALL, REF_CROWDSEC, REF_PROXY, REF_IDENTITY,
+#   REF_CORE, REF_FIREWALL, REF_CROWDSEC, REF_PROXY, REF_IDENTITY, REF_VALKEY,
 #     REF_ANTIVIRUS, REF_VM: andere Stände
 #   ALT_CLOUD_REF: zusätzlich havora-cloud aus diesem Stand dieses Repos
 #     (z. B. origin/main) nach <ziel>/alt/ bauen; run-e2e.sh prüft dann den
@@ -46,13 +46,14 @@ export_ref() {
 
 rm -f "$out"/*.deb
 : >"$out/staende.txt"
-for r in core firewall crowdsec proxy identity antivirus vm; do
+for r in core firewall crowdsec proxy identity valkey antivirus vm; do
 	case $r in
 	core) ref=${REF_CORE:-origin/main} ;;
 	firewall) ref=${REF_FIREWALL:-origin/main} ;;
 	crowdsec) ref=${REF_CROWDSEC:-origin/main} ;;
 	proxy) ref=${REF_PROXY:-origin/main} ;;
 	identity) ref=${REF_IDENTITY:-origin/main} ;;
+	valkey) ref=${REF_VALKEY:-origin/main} ;;
 	antivirus) ref=${REF_ANTIVIRUS:-origin/main} ;;
 	vm) ref=${REF_VM:-origin/main} ;;
 	esac
