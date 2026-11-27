@@ -141,6 +141,10 @@ if [ "$upgrade" = 1 ]; then
 else
 	check "Pakete installieren" sut "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y /root/e2e/*.deb"
 fi
+# Standardmodul (ADR 0045, ab 0.12.0): Nach dem ersten apply (sut-prepare)
+# kommen neue Standardmodule nur per module enable, sonst trägt die Migration
+# modul-stufen es in modules.disabled ein
+check "havora module enable cloud (ohne apply)" sut "havora module enable cloud --no-apply --no-input"
 [ "$failed" -eq 0 ] || { echo "== Abbruch: Aufbau gescheitert ($failed Fehler)"; exit 1; }
 
 echo "== Einrichtung"
