@@ -181,7 +181,7 @@ def test_module_contract():
 def test_module_yaml_against_core_schema_shape():
     allowed = {"name", "package", "tier", "user", "groups", "subids", "datasets", "requires", "publish", "hostnames",
                "exposure", "oidc_clients", "databases", "smtp", "secrets", "healthchecks", "notices", "checks", "status_checks",
-               "files", "quadlets", "enable", "portal"}
+               "files", "quadlets", "enable", "portal", "hooks"}
     assert set(META) <= allowed
     for notice in META["notices"]:
         assert set(notice) <= {"when", "path", "message", "level"} and re.fullmatch(r"[a-z0-9_/-]+", notice["path"])
