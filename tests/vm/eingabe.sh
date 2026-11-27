@@ -9,6 +9,9 @@
 #     REF_<REPO> (Standard origin/main), dieses Repo im aktuellen Stand
 #   REF_CORE, REF_FIREWALL, REF_CROWDSEC, REF_PROXY, REF_IDENTITY,
 #     REF_ANTIVIRUS, REF_VM: andere Stände
+#   ALT_CLOUD_REF: zusätzlich havora-cloud aus diesem Stand dieses Repos
+#     (z. B. origin/main) nach <ziel>/alt/ bauen; run-e2e.sh prüft dann den
+#     Umstieg alt → Arbeitsstand und den Rückfall
 set -eu
 ws=$(cd "$1" && pwd)
 mkdir -p "$2"
@@ -70,6 +73,19 @@ for r in core firewall crowdsec proxy identity antivirus vm; do
 done
 build cloud "$repo"
 echo "freehold-cloud Arbeitsstand $(git -C "$repo" rev-parse --short HEAD)" >>"$out/staende.txt"
+rm -rf "${out:?}/alt"
+if [ -n "${ALT_CLOUD_REF:-}" ]; then
+	d="$work/src-cloud-alt"
+	mkdir -p "$d" "$work/deb-cloud-alt"
+	git -C "$repo" archive "$ALT_CLOUD_REF" | tar -x -C "$d"
+	podman run --rm -v "$d:/src:ro,Z" -v "$work/deb-cloud-alt:/out:Z" "$image" sh -c '
+		set -e
+		cp -a /src /b && cd /b && dpkg-buildpackage -us -uc -b >/tmp/bau.log 2>&1 || { tail -20 /tmp/bau.log; exit 1; }
+		cp ../*.deb /out/'
+	mkdir -p "$out/alt"
+	cp "$work/deb-cloud-alt"/havora-cloud_*.deb "$out/alt/"
+	echo "freehold-cloud alt $ALT_CLOUD_REF $(git -C "$repo" rev-parse --short "$ALT_CLOUD_REF")" >>"$out/staende.txt"
+fi
 cp "$here/havora.yaml" "$here/cloud-e2e.py" "$here/cloud-browser.py" "$out/"
 ls "$out"
 cat "$out/staende.txt"

@@ -222,7 +222,8 @@ def test_environment_oidc_and_roles():
     for app in ("DESKTOP", "ANDROID", "IOS"):
         assert e[f"WEBFINGER_{app}_OIDC_CLIENT_ID"] == f"opencloud-{app.lower()}"
         assert e[f"WEBFINGER_{app}_OIDC_CLIENT_SCOPES"] == "openid,profile,email,groups,offline_access"
-    assert e["STORAGE_USERS_POSIX_ROOT"] == "/data" and e["THUMBNAILS_FILESYSTEMSTORAGE_ROOT"] == "/cache/thumbnails"
+    assert e["STORAGE_USERS_POSIX_ROOT"] == "/data" and e["WEBDAV_THUMBNAILS_CACHE_DIR"] == "/cache/thumbnails/cache"
+    assert "THUMBNAILS_FILESYSTEMSTORAGE_ROOT" not in e
     assert e["FRONTEND_CHECK_FOR_UPDATES"] == "false" and e["OC_DEFAULT_LANGUAGE"] == "de"
     assert e["OC_SHARING_PUBLIC_SHARE_MUST_HAVE_PASSWORD"] == "true"
 
@@ -404,7 +405,7 @@ def test_quadlet_rules(name):
 def test_quadlet_opencloud():
     q, text = quadlet("havora-cloud-opencloud.container")
     c = q["Container"]
-    assert c["Image"] == "registry.havora-it.de/havora-cloud/opencloud:7.2"
+    assert c["Image"] == "registry.havora-it.de/havora-cloud/opencloud:9.1"
     assert c["User"] == "0:0" and "UserNS" not in c
     assert re.findall(r"^PublishPort=(.*)$", text, re.MULTILINE) == ["127.0.0.1:9200:9200/tcp",
                                                                      "127.0.0.1:9277:9277/tcp"]
@@ -578,7 +579,7 @@ def antivirus_env(config=None):
 def test_antivirus_quadlet():
     q, text, e = antivirus_env()
     c, u = q["Container"], q["Unit"]
-    assert c["Image"] == "registry.havora-it.de/havora-cloud/opencloud:7.2"
+    assert c["Image"] == "registry.havora-it.de/havora-cloud/opencloud:9.1"
     assert c["Network"] == "havora-cloud-opencloud.container" and u["BindsTo"] == "havora-cloud-opencloud.service"
     assert c["User"] == "0:0" and c["PodmanArgs"] == "--group-add=keep-groups"
     assert "Volume=/run/havora-antivirus:/run/clamav\n" in text and "Volume=%h/config:/etc/opencloud:ro\n" in text
@@ -694,7 +695,8 @@ def test_extensions_linked_in_quadlet():
 def test_web_yaml_without_app_store():
     web = yaml.safe_load(render("web.yaml.j2"))
     apps = web["web"]["config"]["apps"]
-    # Vorgabe von OpenCloud 7.2 (services/web defaultconfig.go) ohne app-store
+    # Vorgabe von OpenCloud 7.2 (services/web defaultconfig.go) ohne app-store;
+    # rclone-crypt aus der Vorgabe von 9.1 nicht (offene Entscheidung)
     assert apps == ["files", "search", "text-editor", "pdf-viewer", "external", "admin-settings", "epub-reader",
                     "preview"]
 
@@ -781,3 +783,58 @@ def test_exposure_with_core():
 def test_module_lint_with_core():
     modules = pytest.importorskip("havora.modules")
     assert modules.lint_module(MODULE) == []
+
+
+def test_reindex_hook_after_upgrade_to_91():
+    """Umstieg 7.2 → 9.1: Suchindex neu aufbauen, solange der alte Index (search/bleve) da ist und die Marke fehlt."""
+    hook = META["hooks"]["apply"]
+    assert hook["run"] == "bin/reindex"
+    assert (MODULE / "bin" / "reindex").stat().st_mode & 0o111
+
+    def when(files, config=None):
+        e = env(MODULE, config or CONFIG)
+        e.globals["exists"] = lambda pattern: pattern in files
+        return bool(e.compile_expression(hook["when"])())
+
+    old, mark = "/srv/hv/cloud/state/search/bleve", "/srv/hv/cloud/state/search/.havora-reindex-9.1"
+    assert when({old})
+    assert not when(set()), "Neuinstallation: kein alter Index"
+    assert not when({old, mark}), "nach dem Neuaufbau: Marke da"
+    assert not when({old}, configured(edition="enterprise", enterprise={"image": "reg.example/oc/ee:9.1"}))
+
+
+def test_reindex_script(tmp_path):
+    """bin/reindex: wartet auf OpenCloud, stößt den Neuaufbau an, setzt die Marke; Fehler → Exit-Code 1."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "log"
+    # Platzhalter für systemctl, systemd-run, install, chown: protokollieren nur
+    for name, body in {
+        "systemctl": 'echo "systemctl $*" >>"$LOG"; case "$*" in *reindex*) exit "${RUNNING:-3}" ;; esac',
+        "systemd-run": 'echo "systemd-run $*" >>"$LOG"; exit "${RC:-0}"',
+        "install": 'shift 5; mkdir -p "$1"',
+        "chown": "true",
+    }.items():
+        (bin_dir / name).write_text(f"#!/bin/sh\n{body}\n")
+        (bin_dir / name).chmod(0o755)
+    home = tmp_path / "home"
+    environ = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HAVORA_HOME": str(home), "LOG": str(log)}
+    run = subprocess.run([str(MODULE / "bin" / "reindex")], env=environ, capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr
+    text = log.read_text()
+    assert "systemctl --user -M hv-cloud@ is-active -q havora-cloud-opencloud.service" in text
+    assert ("systemd-run --user -M hv-cloud@ --unit=havora-cloud-reindex --collect --quiet" in text
+            and "podman exec havora-cloud-opencloud opencloud search index --all-spaces --force-rescan --insecure"
+            in text)
+    assert (home / "state" / "search" / ".havora-reindex-9.1").read_text().startswith("20")
+    (home / "state" / "search" / ".havora-reindex-9.1").unlink()
+    run = subprocess.run([str(MODULE / "bin" / "reindex")], env=dict(environ, RC="1"), capture_output=True,
+                         text=True)
+    assert run.returncode == 1 and "nicht gestartet" in run.stderr
+    assert not (home / "state" / "search" / ".havora-reindex-9.1").exists()
+    # läuft schon: nicht noch einmal starten, Marke setzen
+    log.write_text("")
+    run = subprocess.run([str(MODULE / "bin" / "reindex")], env=dict(environ, RUNNING="0"), capture_output=True,
+                         text=True)
+    assert run.returncode == 0 and "systemd-run" not in log.read_text()
+    assert (home / "state" / "search" / ".havora-reindex-9.1").exists()
