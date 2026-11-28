@@ -17,7 +17,7 @@ Description=Havora: Virenscan der Dateiablage (OpenCloud antivirus, clamd)
 BindsTo=havora-cloud-opencloud.service
 
 [Container]
-Image={{ cloud.enterprise.image if cloud.edition == 'enterprise' else 'registry.havora-it.de/havora-cloud/opencloud:7.2' }}
+Image={{ cloud.enterprise.image if cloud.edition == 'enterprise' else 'registry.havora-it.de/havora-cloud/opencloud:9.1' }}
 ContainerName=havora-cloud-antivirus
 Network=havora-cloud-opencloud.container
 # Wie OpenCloud als root im Container (= hv-cloud auf dem Host, ohne

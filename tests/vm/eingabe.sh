@@ -4,11 +4,14 @@
 #
 # Aufruf: eingabe.sh <arbeitsbereich> <ziel>
 #   <arbeitsbereich>: Verzeichnis mit freehold-core, freehold-firewall,
-#     freehold-crowdsec, freehold-proxy, freehold-identity,
+#     freehold-crowdsec, freehold-proxy, freehold-identity, freehold-valkey,
 #     freehold-antivirus, freehold-vm (Git-Repos); gebaut wird je
 #     REF_<REPO> (Standard origin/main), dieses Repo im aktuellen Stand
-#   REF_CORE, REF_FIREWALL, REF_CROWDSEC, REF_PROXY, REF_IDENTITY,
+#   REF_CORE, REF_FIREWALL, REF_CROWDSEC, REF_PROXY, REF_IDENTITY, REF_VALKEY,
 #     REF_ANTIVIRUS, REF_VM: andere Stände
+#   ALT_CLOUD_REF: zusätzlich havora-cloud aus diesem Stand dieses Repos
+#     (z. B. origin/main) nach <ziel>/alt/ bauen; run-e2e.sh prüft dann den
+#     Umstieg alt → Arbeitsstand und den Rückfall
 set -eu
 ws=$(cd "$1" && pwd)
 mkdir -p "$2"
@@ -43,13 +46,14 @@ export_ref() {
 
 rm -f "$out"/*.deb
 : >"$out/staende.txt"
-for r in core firewall crowdsec proxy identity antivirus vm; do
+for r in core firewall crowdsec proxy identity valkey antivirus vm; do
 	case $r in
 	core) ref=${REF_CORE:-origin/main} ;;
 	firewall) ref=${REF_FIREWALL:-origin/main} ;;
 	crowdsec) ref=${REF_CROWDSEC:-origin/main} ;;
 	proxy) ref=${REF_PROXY:-origin/main} ;;
 	identity) ref=${REF_IDENTITY:-origin/main} ;;
+	valkey) ref=${REF_VALKEY:-origin/main} ;;
 	antivirus) ref=${REF_ANTIVIRUS:-origin/main} ;;
 	vm) ref=${REF_VM:-origin/main} ;;
 	esac
@@ -70,6 +74,19 @@ for r in core firewall crowdsec proxy identity antivirus vm; do
 done
 build cloud "$repo"
 echo "freehold-cloud Arbeitsstand $(git -C "$repo" rev-parse --short HEAD)" >>"$out/staende.txt"
+rm -rf "${out:?}/alt"
+if [ -n "${ALT_CLOUD_REF:-}" ]; then
+	d="$work/src-cloud-alt"
+	mkdir -p "$d" "$work/deb-cloud-alt"
+	git -C "$repo" archive "$ALT_CLOUD_REF" | tar -x -C "$d"
+	podman run --rm -v "$d:/src:ro,Z" -v "$work/deb-cloud-alt:/out:Z" "$image" sh -c '
+		set -e
+		cp -a /src /b && cd /b && dpkg-buildpackage -us -uc -b >/tmp/bau.log 2>&1 || { tail -20 /tmp/bau.log; exit 1; }
+		cp ../*.deb /out/'
+	mkdir -p "$out/alt"
+	cp "$work/deb-cloud-alt"/havora-cloud_*.deb "$out/alt/"
+	echo "freehold-cloud alt $ALT_CLOUD_REF $(git -C "$repo" rev-parse --short "$ALT_CLOUD_REF")" >>"$out/staende.txt"
+fi
 cp "$here/havora.yaml" "$here/cloud-e2e.py" "$here/cloud-browser.py" "$out/"
 ls "$out"
 cat "$out/staende.txt"

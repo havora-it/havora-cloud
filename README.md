@@ -34,7 +34,7 @@ Stand 0.3.0:
 Replikation (bashclub-zsync) und Update-Snapshots erfassen `cloud`, `cloud/data` und `cloud/state` mit; `havora snapshot` legt sie atomar zusammen an.
 
 **Container:**
-- Images `registry.havora-it.de/havora-cloud/opencloud:7.2` und `…/collabora:26.04`, `AutoUpdate=registry`.
+- Images `registry.havora-it.de/havora-cloud/opencloud:9.1` (bis 0.12.0 `:7.2`, Umstieg siehe unten) und `…/collabora:26.04`, `AutoUpdate=registry`.
 - Beide `ReadOnly=true`, `NoNewPrivileges`, `DropCapability=all`. Collabora braucht zusätzlich `SYS_CHROOT` für die Jails der Dokumente (nur im Namensraum des Dienstnutzers; die Jails selbst baut coolwsd mit Mount-Namensräumen). Upstream setzt `SYS_ADMIN` und `seccomp=unconfined`, beides ist hier nicht nötig (lokal und auf der VM geprüft).
 - OpenCloud läuft als root im Container (= `hv-cloud` auf dem Host, ohne Capabilities), damit ihm die Datasets gehören; Collabora als UID 1001 des Images (ein subuid). Kein `UserNS=keep-id`: Podman kopiert dafür beim ersten Start alle Schichten des Images, bei Collabora (1,3 GB) auf ZFS über fünf Minuten (auf der VM gemessen, Start lief in den Timeout).
 - Grenzen: je `MemoryHigh=1G`, `MemoryMax=1536M` (Messwerte siehe unten).
@@ -101,16 +101,29 @@ Entscheidung Thorsten 2026-11-10. Die Erweiterungen kommen fest aus dem Image `h
 
 | Wert | Erweiterung | Was | Fremde Dienste |
 |---|---|---|---|
-| `drawio` | draw-io 2.2.0 (letzte Fassung für Web 7) | `.drawio`-Diagramme anlegen und bearbeiten, `.vsdx` importieren | keine: draw.io (jgraph/drawio, statisch) kommt aus demselben Image und läuft unter `draw.<domain>` |
-| `unzip` | unzip 2.2.0 | ZIP-Archive im Browser in den Ordner entpacken (entpackte Dateien sind normale Uploads und laufen durch den Virenscan) | keine |
-| `external_sites` | external-sites 2.1.0 | App-Menü mit Links (neuer Tab) zu Webmail, Chat und Passwörtern, nur für aktive Module (`module_active`) | keine |
+| `drawio` | draw-io 2.2.1 (Fassung für Web 8) | `.drawio`-Diagramme anlegen und bearbeiten, `.vsdx` importieren | keine: draw.io (jgraph/drawio, statisch) kommt aus demselben Image und läuft unter `draw.<domain>` |
+| `unzip` | unzip 2.2.3 | ZIP-Archive im Browser in den Ordner entpacken (entpackte Dateien sind normale Uploads und laufen durch den Virenscan) | keine |
+| `external_sites` | external-sites 2.2.0 | App-Menü mit Links (neuer Tab) zu Webmail, Chat und Passwörtern, nur für aktive Module (`module_active`) | keine |
 
-- **Welche geladen werden:** Das Quadlet legt beim Start unter `/tmp/web-apps` Verweise auf die gewählten Verzeichnisse an und setzt `WEB_ASSET_APPS_PATH` darauf. `disabled` in `apps.yaml` wirkt in OpenCloud 7.2.4 nicht: `apps.go` übernimmt danach `disabled` aus der `config.json` des App-Verzeichnisses, auch wenn es keine gibt, also immer `false` (im Kurztest von freehold-images bestätigt).
+- **Welche geladen werden:** Das Quadlet legt beim Start unter `/tmp/web-apps` Verweise auf die gewählten Verzeichnisse an und setzt `WEB_ASSET_APPS_PATH` darauf. `disabled` in `apps.yaml` wirkt in OpenCloud 7.2.4 und 9.1.1 nicht: `apps.go` übernimmt danach `disabled` aus der `config.json` des App-Verzeichnisses, auch wenn es keine gibt, also immer `false` (im Kurztest von freehold-images bestätigt).
 - **Einstellungen:** `config/apps.yaml` (draw.io-Adresse, Links), `config/web.yaml` (eingebaute Apps ohne `app-store`: der lädt seinen Katalog von GitHub, die CSP sperrt das).
 - **draw.io lokal:** Die Erweiterung bettet draw.io im iframe ein und prüft dabei, dass Nachrichten genau vom Origin aus `config.url` kommen. Ein Pfad unter `cloud.<domain>` geht deshalb nicht; draw.io bekommt den eigenen Namen `draw.<domain>` (übersteuerbar mit `domain.hostnames.draw`). Das hält den großen Code von draw.io zugleich aus dem Origin der Dateiablage heraus. havora-proxy schreibt jeden Pfad auf `/assets/apps/drawio-webapp/…` um und reicht ihn an OpenCloud (127.0.0.1:9200), das die Dateien aus dem Image ausliefert: kein eigener Container, keine Anmeldung (nur Programmcode, das Diagramm kommt per postMessage aus der Dateiablage), nur GET/HEAD. Eigene CSP: alles nur vom eigenen Origin, einbettbar nur von `cloud.<domain>`. Die CSP der Dateiablage erlaubt `frame-src https://draw.<domain>/`. Nach ADR 0042 folgt `draw` der Dateiablage (`follows`).
 - **draw.io ohne Server:** Ohne den Java-Teil von draw.io (aus dem Image entfernt) fehlen Import über URL (Proxy), PDF-Export auf dem Server (PDF geht über den Druckdialog des Browsers; PNG, SVG, XML und VSDX-Import laufen im Browser), Speichern bei Google Drive, OneDrive, Dropbox, GitHub, GitLab und Trello, Fehlerberichte an draw.io. `js/PreConfig.js` ist ersetzt: kein Export-Server, keine Plugins, keine Webfonts; die Erweiterung setzt ohnehin `embed=1&stealth=1`.
 - **Bezahlfassung** (`cloud.edition: enterprise`): Das Image des Herstellers hat die Erweiterungen nicht; sie bleiben aus, `draw.<domain>` entfällt.
 - **Später:** Volltextsuche mit Tika (Schalter, Container), json-viewer, Karten nur mit eigenem Kacheldienst, Erweiterungen für Web 8 (Excalidraw) mit dem Wechsel der Produktionslinie.
+
+## Umstieg von OpenCloud 7.2 auf 9.1 (ab 0.13.0)
+
+Freigabe Thorsten 2026-11-27. OpenCloud 9.1 ist die Produktionslinie nach 7.2; laut Upgrade-Anleitung („Upgrade 9.1.x“) geht es direkt von 7.2.x, ohne 8.x. Anlass war GHSA-5j99-3p8p-vpjm (DoS am Theme-Endpoint) ohne Fix für 7.2.
+
+- **Wie er ausrollt:** wie jedes Paket-Update. `podman auto-update` bleibt auf der Linie (`:7.2`), erst havora-cloud 0.13.0 setzt das Quadlet auf `:9.1`. unattended-upgrades installiert das Paket, `havora apply-auto` wendet es nach `updates.apply` an (Standard im Wartungsfenster) mit Snapshot `update-apply-…` über System und Daten vorher. Der Neustart von OpenCloud mit dem neuen Image ist die einzige Unterbrechung (etwa eine Minute).
+- **Daten:** keine Migration der Dateien, Freigaben und Konten (posix-Treiber, Share-Manager jsoncs3 mit denselben Migrationen in 7.2 und 9.1). `config/opencloud.yaml` (aus `opencloud init`) bleibt unverändert: 9.1 startet damit, neue Schlüssel (`auth_guest.service_account`) braucht nur der Gastzugang, der aus ist. Bewusst kein `opencloud init --diff` mit Patch wie in der Anleitung: Er entfernte `thumbnails.thumbnail.transfer_secret`, das 7.2 nach einem Rückfall braucht, und brächte nur Schlüssel für den Gastzugang. Kommt der Gastzugang, ergänzt havora den Abschnitt `auth_guest` (nur hinzufügen).
+- **Suchindex:** 9.1 legt einen neuen, versionierten Index an (`state/search/bleve-v5`). `hooks.apply` (`bin/reindex`) stößt nach dem Umstieg einmal `opencloud search index --all-spaces --force-rescan` an (Unit `havora-cloud-reindex` beim Dienstnutzer, Fortschritt im Journal) und setzt die Marke `state/search/.havora-reindex-9.1`. Bis der Neuaufbau durch ist, findet die Suche ältere Dateien nicht vollständig. Der alte Index `state/search/bleve` bleibt für einen Rückfall liegen und wird in einer späteren Version entfernt.
+- **Vorschaubilder:** Den Cache führt jetzt der Dienst webdav (`WEBDAV_THUMBNAILS_CACHE_DIR=/cache/thumbnails/cache`); er beginnt leer. `cache/thumbnails/files` von 7.2 bleibt liegen (Wegwerfdaten, ohne Snapshot).
+- **Web:** OpenCloud 9.1 bringt Web 8.2; die Erweiterungen kommen in der Fassung für Web 8 aus dem Image (freehold-images). CSP: `blob:` zusätzlich für `media-src` und `style-src` wie in der Vorgabe von 9.1. `rclone-crypt` (Tresore) aus der neuen Vorgabe ist nicht in `web.yaml` (offen).
+- **Neu in 9.1, nicht eingeschaltet:** Gastzugang per Mail (`OC_ENABLE_GUEST_LINKS`), gemeinsames Bearbeiten im Texteditor (Yjs), Tresore (rclone-crypt). Jeweils offene Entscheidung.
+- **Rückfall (ADR 0049, Abschnitt 3):** Die Vorversion 0.12.0 (OpenCloud 7.2.6) startet mit den Daten von 9.1; Dateien und Freigaben, auch die unter 9.1 angelegten, bleiben (Upgrade-/Downgrade-E2E). Die Datenstandsmarke steigt nicht, kein Migrationsfenster nötig.
+- **Bezahlfassung:** Image und Linie wählt der Kunde (`cloud.enterprise.image`); der Hook läuft dort nicht. Beim Wechsel auf 9.x den Suchindex von Hand neu aufbauen (`podman exec havora-cloud-opencloud opencloud search index --all-spaces --force-rescan --insecure` als `hv-cloud`).
 
 ## Virenscan (havora-antivirus)
 
@@ -168,9 +181,12 @@ python3 ../freehold-ci/lint/quadlet-lint.py --dryrun module/quadlet
 ### E2E auf der VM
 
 ```
-tests/vm/eingabe.sh <arbeitsbereich> <eingabe>   # lokal: Pakete bauen (core, firewall, crowdsec, proxy, identity, antivirus, cloud)
+tests/vm/eingabe.sh <arbeitsbereich> <eingabe>   # lokal: Pakete bauen (core, firewall, crowdsec, proxy, identity, valkey, antivirus, cloud)
 tests/vm/run-e2e.sh <eingabe> [--keep]           # auf dem Proxmox der Sandbox, VM 9285 (10.91.0.185), 16 GB RAM; VMID/IP/MAC/PORT übersteuerbar
+ALT_CLOUD_REF=origin/main tests/vm/eingabe.sh …  # zusätzlich <eingabe>/alt/: run-e2e.sh prüft dann Umstieg alt → neu und Rückfall
 ```
+
+Umstieg (ab 0.13.0, ADR 0049 Abschnitt 3): Mit `<eingabe>/alt/` richtet `run-e2e.sh` zuerst das alte Paket ein, legt Dateien, eine Freigabe an e2e-anna, einen öffentlichen Link mit Passwort und ein bearbeitetes docx an, aktualisiert auf das neue Paket (`apply`, Hook Suchindex), prüft alles erneut (auch die Suche nach der alten Datei) und installiert am Ende wieder das alte Paket (Rückfall des Systems mit den neuen Daten) mit denselben Prüfungen. `opencloud-image.tar` aus der Eingabe wird beim Umstieg erst vor dem Update geladen (Tag aus dem neuen Quadlet).
 
 Aufbau wie havora-vault (Pebble, Knot, Namespace `extern` mit 192.0.2.7 als öffentlicher Client, Test-SMTP, AD-Nutzer mit TOTP). `tests/vm/cloud-e2e.py` prüft: Anmeldung per SSO (Passwort + TOTP, Code-Flow mit PKCE ohne Secret), Konto und Rolle aus der AD-Gruppe, Nicht-Admin ohne Admin-Rechte, WebDAV hoch/runter (auch 24 MiB), WebDAV ohne Token bzw. mit AD-Passwort abgewiesen, WebFinger für die Apps, docx über `/app/open` in Collabora öffnen, per WebSocket Text einfügen und speichern (PutFile) und das Ergebnis per WebDAV lesen, Admin-Konsole/Metriken/convert-to von außen 403, nmap von außen, Neustart mit Tang, Speicherverbrauch.
 

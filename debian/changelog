@@ -5,6 +5,36 @@ havora-cloud (0.13.1) unstable; urgency=medium
 
  -- Thorsten Spille <thorsten.spille@gmail.com>  Sat, 28 Nov 2026 15:30:00 +0100
 
+havora-cloud (0.13.0) unstable; urgency=medium
+
+  * OpenCloud 9.1 statt 7.2 (Freigabe Thorsten 2026-11-27): Quadlets von
+    OpenCloud und Virenscan auf registry.havora-it.de/havora-cloud/
+    opencloud:9.1 (freehold-images: 9.1.1 mit den Web-Erweiterungen für
+    Web 8). Anlass GHSA-5j99-3p8p-vpjm (high, DoS am Theme-Endpoint) ohne
+    Fix für 7.2. Direkter Weg 7.2 → 9.1 laut Upgrade-Anleitung, ohne 8.x.
+  * Suchindex: 9.1 legt einen neuen, versionierten Index an. hooks.apply
+    (bin/reindex) stößt nach dem Umstieg einmal den Neuaufbau an (Unit
+    havora-cloud-reindex beim Dienstnutzer) und setzt die Marke
+    state/search/.havora-reindex-9.1. Der alte Index (state/search/bleve)
+    bleibt für einen Rückfall liegen.
+  * Vorschaubilder: WEBDAV_THUMBNAILS_CACHE_DIR=/cache/thumbnails/cache statt
+    THUMBNAILS_FILESYSTEMSTORAGE_ROOT (Cache jetzt beim Dienst webdav,
+    beginnt leer).
+  * CSP: blob: für media-src und style-src wie in der Vorgabe von 9.1.
+  * opencloud.yaml bleibt unverändert (kein opencloud init --diff mit
+    Patch): 9.1 startet damit, nur der Gastzugang (aus) bräuchte neue
+    Schlüssel; der Patch entfernte thumbnails.thumbnail.transfer_secret, das
+    7.2 nach einem Rückfall braucht.
+  * Rückfall: ja. havora-cloud 0.12.0 (OpenCloud 7.2.6) startet mit den
+    Daten von 9.1, Dateien und Freigaben bleiben (Upgrade-/Downgrade-E2E,
+    ADR 0049 Abschnitt 3). Keine Datenstandsmarke, kein Migrationsfenster.
+  * Nicht eingeschaltet (offen): Gastzugang per Mail, gemeinsames Bearbeiten
+    im Texteditor (Yjs), Tresore (rclone-crypt).
+  * VM-E2E: Freigaben (Nutzer, öffentlicher Link mit Passwort) und Suche;
+    Umstieg alt → neu und Rückfall mit ALT_CLOUD_REF (eingabe.sh).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Fri, 27 Nov 2026 22:52:10 +0100
+
 havora-cloud (0.12.0) unstable; urgency=medium
 
   * module.yaml: tier standard (Standard, ADR 0045) statt optional.

@@ -26,7 +26,7 @@ ConditionPathIsMountPoint=%h/state
 ConditionPathIsMountPoint=%h/cache
 
 [Container]
-Image={{ cloud.enterprise.image if cloud.edition == 'enterprise' else 'registry.havora-it.de/havora-cloud/opencloud:7.2' }}
+Image={{ cloud.enterprise.image if cloud.edition == 'enterprise' else 'registry.havora-it.de/havora-cloud/opencloud:9.1' }}
 ContainerName=havora-cloud-opencloud
 # Authelia ({{ hostname('sso') }}), die eigene Adresse und Collabora erreicht
 # der Container über havora-proxy auf dem Host: 169.254.1.3 ist 127.0.0.1
@@ -65,7 +65,7 @@ Environment=TZ={{ config.customer.timezone }}
 # Journal). Web-Erweiterungen (cloud.extensions) aus dem Image
 # (/usr/share/havora/web-apps): nur die gewählten als Verweis unter
 # /tmp/web-apps (WEB_ASSET_APPS_PATH), denn „disabled“ in apps.yaml wirkt in
-# OpenCloud 7.2 nicht; ohne das Verzeichnis (Bezahlfassung) keine
+# OpenCloud 7.2 und 9.1 nicht; ohne das Verzeichnis (Bezahlfassung) keine
 Entrypoint=/bin/sh
 Exec=-c "test -s /etc/opencloud/opencloud.yaml || opencloud init --insecure no >/dev/null; if test -d /usr/share/havora/web-apps; then mkdir -p /tmp/web-apps && for a in {{ apps | join(' ') }}; do ln -sfn /usr/share/havora/web-apps/$$a /tmp/web-apps/$$a; done; export WEB_ASSET_APPS_PATH=/tmp/web-apps; fi; exec opencloud server"
 ReadOnly=true
