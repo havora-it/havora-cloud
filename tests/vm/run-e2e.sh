@@ -114,7 +114,7 @@ nmap_extern() {
 		for f in 4 6; do
 			open=\$(grep -o '[0-9]*/open/tcp' /tmp/nmap\$f.txt | cut -d/ -f1 | sort -n | xargs)
 			echo \"MESSUNG nmap IPv\$f TCP offen: \$open\"
-			[ \"\$open\" = '80 443' ] || rc=1
+			[ \"\$open\" = '443' ] || rc=1
 		done
 		exit \$rc"
 }
@@ -297,7 +297,7 @@ check "Speicher nach dem Bearbeiten" memory "nach Bearbeiten"
 
 if [ "${E2E_QUICK:-0}" != 1 ]; then
 echo "== Firewall und CrowdSec"
-check "nmap von außen: nur 80/443 (TCP, IPv4 und IPv6)" nmap_extern
+check "nmap von außen: nur 443 (TCP, IPv4 und IPv6; Port 80 seit havora-proxy ADR 0042 von außen zu)" nmap_extern
 check "Keine Sperre für den normalen Nutzer (192.0.2.7) nach Dateiablage und Office" sut "! cscli decisions list -o raw | grep -q '192.0.2.7'"
 check "Idempotenz nach den Prüfungen" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
 
