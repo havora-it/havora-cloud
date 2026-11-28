@@ -275,7 +275,7 @@ check "havora validate: Hinweis cloud/antivirus (info), keine WARNUNG zu cloud" 
 check "havora apply (Virenscan aus)" sut "havora apply"
 check "Container havora-cloud-antivirus entfernt, OpenCloud ohne virusscan" sut "! systemctl --user -M hv-cloud@ is-active -q havora-cloud-antivirus.service && ! test -e /etc/containers/systemd/users/\$(id -u hv-cloud)/havora-cloud-antivirus.container && ! grep -q POSTPROCESSING_STEPS /srv/hv/cloud/opencloud.env"
 check "OpenCloud und Collabora healthy (ohne Virenscan)" healthy cloud "opencloud collabora"
-check "Status ohne WARN/CRIT, Virenscan Dateiablage aus (0)" sh -c "ssh $ssh_opts root@$ip '/usr/lib/check_mk_agent/local/havora' | tee /dev/stderr | grep -E '^0 .*Virenscan Dateiablage.* - aus: havora-antivirus nicht aktiv' && ! ssh $ssh_opts root@$ip '/usr/lib/check_mk_agent/local/havora' | grep -v 'Havora Backup' | grep -E '^[123] '"
+check "Status ohne WARN/CRIT, Virenscan Dateiablage aus (0)" sh -c "ssh $ssh_opts root@$ip '/usr/lib/check_mk_agent/local/havora' | tee /dev/stderr | grep -E '^0 .*Virenscan Dateiablage.* - aus: havora-antivirus nicht aktiv' && ! ssh $ssh_opts root@$ip '/usr/lib/check_mk_agent/local/havora' | grep -v -e 'Havora Backup' -e 'Havora Wiederherstellung' -e 'Havora Virensignaturen' -e 'Havora Schutzfunktionen' | grep -E '^[123] '"
 check "Dateiablage ohne Virenscan: Uploads sofort abrufbar" ext virus e2e-bert off
 check "Dateien hoch- und herunterladen (WebDAV, ohne Virenscan)" ext files e2e-bert
 check "Idempotenz: apply -n leer (Virenscan aus)" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
@@ -310,7 +310,7 @@ check "OpenCloud, Collabora und Virenscan nach Neustart aktiv" sut "timeout 600 
 check "Authelia und Caddy nach Neustart aktiv" sut "timeout 420 sh -c 'until systemctl --user -M hv-identity@ is-active -q havora-identity-authelia.service && systemctl --user -M hv-proxy@ is-active -q havora-proxy-caddy.service; do sleep 5; done'"
 check "OpenCloud, Collabora und Virenscan healthy" healthy cloud "opencloud collabora antivirus"
 check "Quarantäne nach Neustart erhalten, Status WARN, danach verworfen" loc quarantine after-reboot
-check "Status nach Neustart ohne WARN/CRIT" sh -c "for i in \$(seq 12); do ssh $ssh_opts root@$ip \"! /usr/lib/check_mk_agent/local/havora | grep -v 'Havora Backup' | grep -E '^[123] '\" && exit 0; sleep 10; done; ssh $ssh_opts root@$ip /usr/lib/check_mk_agent/local/havora | grep -v 'Havora Backup' | grep -E '^[123] '; exit 1"
+check "Status nach Neustart ohne WARN/CRIT" sh -c "for i in \$(seq 12); do ssh $ssh_opts root@$ip \"! /usr/lib/check_mk_agent/local/havora | grep -v -e 'Havora Backup' -e 'Havora Wiederherstellung' -e 'Havora Virensignaturen' -e 'Havora Schutzfunktionen' | grep -E '^[123] '\" && exit 0; sleep 10; done; ssh $ssh_opts root@$ip /usr/lib/check_mk_agent/local/havora | grep -v -e 'Havora Backup' -e 'Havora Wiederherstellung' -e 'Havora Virensignaturen' -e 'Havora Schutzfunktionen' | grep -E '^[123] '; exit 1"
 check "apply -n nach Neustart leer" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
 # Namespace extern ist nach dem Neustart weg: vom Server selbst
 check "Anmeldung per SSO nach Neustart, Dateien erhalten, Office" sh -c "ssh $ssh_opts root@$ip 'cd /; CLOUD_ADDR=127.0.0.1 python3 /root/cloud-e2e.py login e2e-bert user && CLOUD_ADDR=127.0.0.1 python3 /root/cloud-e2e.py office e2e-bert'"

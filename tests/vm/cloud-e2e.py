@@ -342,6 +342,11 @@ def step_virus(user="e2e-bert", mode="on"):
         fail(f"EICAR liegt in einem Space: {in_space(name)}")
     held = in_uploads(name)
     if mode == "delete":
+        # OpenCloud 9.1 räumt die Upload-Sitzung kurz nach dem 404 auf
+        deadline = time.time() + 30
+        while (held or list(Path("/srv/hv/cloud").rglob(name))) and time.time() < deadline:
+            time.sleep(1)
+            held = in_uploads(name)
         if held or [str(p) for p in Path("/srv/hv/cloud").rglob(name)]:
             fail(f"EICAR {name} nicht gelöscht (Upload-Sitzung bzw. Datei noch da)")
         print(f"OK EICAR {name}: direkt nach dem PUT HTTP {first} (425 = in Bearbeitung), nach {took:.1f} s "
