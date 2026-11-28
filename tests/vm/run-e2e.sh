@@ -305,6 +305,10 @@ echo "== Neustart"
 check "EICAR in Quarantäne für den Neustart" loc quarantine keep e2e-bert
 sut "systemctl reboot" 2>/dev/null
 check "Testserver wieder erreichbar" wait_sut
+# Testnetz neu (veth überlebt den Neustart nicht): 192.0.2.1 und
+# 2001:db8:e2e::1 sind eigene Adressen des Servers (facts.server_addresses,
+# havora-internal im Caddyfile), sonst wären Status und apply -n danach nicht leer
+check "Namespaces extern und lan neu" sut "E2E_DOMAIN=$domain bash /root/e2e/checks.sh externnetz && E2E_DOMAIN=$domain bash /root/e2e/checks.sh lannetz"
 check "rpool/hv entsperrt (Tang)" sut "timeout 120 sh -c 'until test \$(zfs get -H -o value keystatus rpool/hv) = available; do sleep 3; done'"
 check "OpenCloud, Collabora und Virenscan nach Neustart aktiv" sut "timeout 600 sh -c 'until systemctl --user -M hv-cloud@ is-active -q havora-cloud-opencloud.service && systemctl --user -M hv-cloud@ is-active -q havora-cloud-collabora.service && systemctl --user -M hv-cloud@ is-active -q havora-cloud-antivirus.service; do sleep 5; done'"
 check "Authelia und Caddy nach Neustart aktiv" sut "timeout 420 sh -c 'until systemctl --user -M hv-identity@ is-active -q havora-identity-authelia.service && systemctl --user -M hv-proxy@ is-active -q havora-proxy-caddy.service; do sleep 5; done'"
