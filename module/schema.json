@@ -37,6 +37,7 @@
           "description": "Anmeldung an der Registry aus image (Host vor dem ersten /)",
           "properties": {
             "username": {
+              "description": "Benutzername für die Registry des Herstellers (aus dem Vertrag des Kunden)",
               "type": "string",
               "minLength": 1,
               "pattern": "^[^\\n\\r]+$"
@@ -96,6 +97,7 @@
           "description": "Standardsprache der Oberfläche und der Benachrichtigungen (ISO 639-1)"
         },
         "log_level": {
+          "description": "Protokollstufe von OpenCloud (OC_LOG_LEVEL); warn für den Normalbetrieb, debug nur zur Fehlersuche",
           "enum": [
             "error",
             "warn",

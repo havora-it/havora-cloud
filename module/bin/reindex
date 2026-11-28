@@ -1,0 +1,58 @@
+#!/bin/sh
+# hooks.apply von havora-cloud (als root, am Ende von havora apply): Suchindex
+# nach dem Umstieg von OpenCloud 7.2 auf 9.1 neu aufbauen.
+#
+# Seit OpenCloud 8 liegt der Index versioniert unter
+# /var/lib/opencloud/search/bleve-v<n>; 9.1 legt ihn beim ersten Start leer an
+# und nimmt nur neue Änderungen auf. Ohne Neuaufbau fände die Suche Dateien
+# von vor dem Umstieg nicht (Upgrade-Anleitung „Upgrade 9.1.x“, Schritt 5).
+# `opencloud search index --all-spaces --force-rescan` baut den Index im
+# Prozess von OpenCloud neu auf und meldet den Fortschritt, bis er fertig ist;
+# endet der Befehl vorher (SIGTERM), bricht er den Neuaufbau ab. Deshalb nicht
+# im Hook warten, sondern als eigene Unit des Dienstnutzers
+# (havora-cloud-reindex, Fortschritt im Journal). Die Dateiablage bleibt
+# währenddessen benutzbar.
+#
+# Der alte Index (search/bleve) bleibt liegen: Fällt das System auf
+# havora-cloud mit OpenCloud 7.2 zurück (ADR 0049, Abschnitt 3), sucht 7.2
+# weiter darin. Entfernt wird er in einer späteren Version.
+#
+# Die Marke search/.havora-reindex-9.1 (cloud/state) macht die Bedingung in
+# module.yaml falsch; ein Rücksetzen der Daten auf einen Snapshot von vorher
+# nimmt sie mit zurück, dann läuft der Neuaufbau beim nächsten Umstieg erneut.
+#
+# Läuft OpenCloud (noch) nicht, Exit-Code 1: havora apply meldet es, das
+# nächste apply (auch apply-auto) versucht es erneut.
+set -eu
+user=hv-cloud
+unit=havora-cloud-opencloud.service
+home=${HAVORA_HOME:-/srv/hv/cloud}
+mark=$home/state/search/.havora-reindex-9.1
+
+# Ein Paket-Update startet OpenCloud mit dem neuen Image neu; bis zu 5 min
+# warten, bis es bereit ist (HealthStartPeriod 120 s)
+i=0
+until systemctl --user -M "$user@" is-active -q "$unit"; do
+	i=$((i + 1))
+	if [ "$i" -gt 60 ]; then
+		echo "OpenCloud ($unit) läuft nicht, Suchindex nicht neu aufgebaut" >&2
+		exit 1
+	fi
+	sleep 5
+done
+
+# Läuft der Neuaufbau schon (voriges apply), nicht noch einmal starten.
+# gRPC intern ohne TLS (OC_GRPC_CLIENT_TLS_MODE off): --insecure wie in der
+# Anleitung zu 8.x
+if ! systemctl --user -M "$user@" is-active -q havora-cloud-reindex.service; then
+	if ! out=$(systemd-run --user -M "$user@" --unit=havora-cloud-reindex --collect --quiet \
+		--description="Havora: Suchindex der Dateiablage neu aufbauen (OpenCloud 9.1)" \
+		podman exec havora-cloud-opencloud opencloud search index --all-spaces --force-rescan --insecure 2>&1); then
+		echo "Neuaufbau des Suchindex nicht gestartet: $(echo "$out" | tail -n 3 | tr '\n' ' ')" >&2
+		exit 1
+	fi
+fi
+install -d -o "$user" -g "$user" "$home/state/search"
+date -u +%Y-%m-%dT%H:%M:%SZ >"$mark"
+chown "$user:$user" "$mark"
+echo "Suchindex von OpenCloud 9.1 wird neu aufgebaut (alle Spaces, Unit havora-cloud-reindex beim Dienstnutzer, Fortschritt im Journal)"

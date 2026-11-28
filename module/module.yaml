@@ -163,6 +163,17 @@ notices:
 status_checks:
   # Dateiablage, Office, WOPI und Virenscan (bin/status)
   - run: bin/status
+# Umstieg von OpenCloud 7.2 auf 9.1 (havora-cloud 0.13.0): Suchindex neu
+# aufbauen (bin/reindex), solange der alte Index von 7.2 (search/bleve) da
+# ist und die Marke fehlt. Neuinstallationen haben keinen alten Index; nicht
+# bei der Bezahlfassung (Image und Linie wählt dort der Kunde)
+hooks:
+  apply:
+    run: bin/reindex
+    when: >-
+      config.cloud.edition == 'community'
+      and exists(home ~ '/state/search/bleve')
+      and not exists(home ~ '/state/search/.havora-reindex-9.1')
 # Kacheln im Dashboard start.<domain>/portal/ (havora-proxy >= 0.17.0,
 # Modulvertrag portal ab havora-core 0.67.0)
 portal:
