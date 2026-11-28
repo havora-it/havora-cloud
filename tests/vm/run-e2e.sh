@@ -86,17 +86,20 @@ for c in json.load(sys.stdin)["containers"]:
 # unsigniert: nur für diesen Import ohne Signaturprüfung (policy.json des
 # Servers verlangt sie sonst auch für docker-archive). Tag wie im Quadlet
 load_image() {
-	sut "install -m 0644 /root/e2e/opencloud-image.tar /tmp/oc.tar && cd /tmp && printf '{\\\"default\\\":[{\\\"type\\\":\\\"insecureAcceptAnything\\\"}]}' >/tmp/oc-policy.json && ref=\$(runuser -u hv-cloud -- env XDG_RUNTIME_DIR=/run/user/\$(id -u hv-cloud) podman pull -q --signature-policy /tmp/oc-policy.json docker-archive:/tmp/oc.tar) && rm -f /tmp/oc.tar /tmp/oc-policy.json && img=\$(sed -n 's/^Image=//p' /etc/containers/systemd/users/\$(id -u hv-cloud)/havora-cloud-opencloud.container) && echo \"Tag \$img\" && runuser -u hv-cloud -- env XDG_RUNTIME_DIR=/run/user/\$(id -u hv-cloud) podman tag \$ref \$img"
+	sut "install -m 0644 /root/e2e/opencloud-image.tar /tmp/oc.tar && cd /tmp && printf '{\\\"default\\\":[{\\\"type\\\":\\\"insecureAcceptAnything\\\"}]}' >/tmp/oc-policy.json && ref=\$(runuser -u hv-cloud -- env XDG_RUNTIME_DIR=/run/user/\$(id -u hv-cloud) podman pull -q --signature-policy /tmp/oc-policy.json docker-archive:/tmp/oc.tar) && rm -f /tmp/oc.tar /tmp/oc-policy.json && img=\$(grep -o 'registry.havora-it.de/havora-cloud/opencloud:[0-9.]*' /usr/share/havora/modules/cloud/quadlet/havora-cloud-opencloud.container) && echo \"Tag \$img\" && runuser -u hv-cloud -- env XDG_RUNTIME_DIR=/run/user/\$(id -u hv-cloud) podman tag \$ref \$img"
 }
 oc_version() {
-	sut "runuser -u hv-cloud -- env XDG_RUNTIME_DIR=/run/user/\$(id -u hv-cloud) podman exec havora-cloud-opencloud opencloud version --skip-services" | tee /dev/stderr | grep -q "^Version: $1"
+	sut "u=\$(id -u hv-cloud); runuser -u hv-cloud -- env XDG_RUNTIME_DIR=/run/user/\$u DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/\$u/bus podman exec havora-cloud-opencloud opencloud version --skip-services 2>/dev/null" | tee /dev/stderr | grep -q "^Version: $1"
 }
 data_checks() {
 	check "Dateien und Freigaben erhalten ($1)" ext share check e2e-bert
 	check "Dateien hoch- und herunterladen ($1)" ext files e2e-bert
 	check "Suche findet die Datei ($1)" ext search e2e-bert
 }
-status_green() { sut "! /usr/lib/check_mk_agent/local/havora | grep -v -e 'Havora Backup' -e 'Havora Wiederherstellung' | grep -E '^[123] '"; }
+# Ausgenommen: Artefakte der Testumgebung (kein Backup-Ziel, Signaturen der
+# Test-Registry älter als 48 h, cloud.files absichtlich öffentlich)
+status_green() { sut "! /usr/lib/check_mk_agent/local/havora | grep -v -e 'Havora Backup' -e 'Havora Wiederherstellung' -e 'Havora Virensignaturen' -e 'Havora Schutzfunktionen' | grep -E '^[123] '"; }
+identity_ready() { sut "timeout 600 sh -c 'until systemctl --user -M hv-identity@ is-active -q havora-identity-samba.service && systemctl --user -M hv-identity@ is-active -q havora-identity-authelia.service; do sleep 5; done'"; }
 memory() {
 	sut "for u in opencloud collabora antivirus; do echo MESSUNG Speicher \$u: \$((\$(systemctl --user -M hv-cloud@ show -P MemoryCurrent havora-cloud-\$u.service 2>/dev/null || echo 0) / 1048576)) MiB; done
 		echo MESSUNG Speicher $1 gesamt: \$(LC_ALL=C free -m | awk '/^Mem:/ {print \$3 \" MiB belegt, \" \$7 \" MiB verfügbar von \" \$2}')
@@ -151,6 +154,12 @@ echo "== Einrichtung"
 check "havora validate (keine WARNUNG zu cloud)" sh -c "ssh $ssh_opts root@$ip 'havora validate' 2>&1 | tee /dev/stderr | grep -q '^OK' && ! ssh $ssh_opts root@$ip 'havora validate' 2>&1 | grep -q 'WARNUNG cloud'"
 check "havora apply -n: Umgebungen ohne Inhalt, Quadlets, Route" sut "havora apply -n >/tmp/plan.txt; grep -q 'opencloud.env: neu, 0600 hv-cloud (enthält Secrets' /tmp/plan.txt && grep -q 'havora-cloud-opencloud.container' /tmp/plan.txt && grep -q 'havora-cloud-collabora.container' /tmp/plan.txt && grep -q 'proxy.d/cloud.caddy' /tmp/plan.txt"
 sut "cat /tmp/plan.txt" >"$out-plan.txt" 2>&1
+if [ -f "$input/opencloud-image.tar" ] && [ "$upgrade" = 0 ]; then
+	# Noch nicht veröffentlichtes Image: apply bricht beim Ziehen ab, legt aber
+	# vorher hv-cloud an; dann das Image laden und noch einmal
+	check "Vorlauf: havora apply bis zum Ziehen des Images (Dienstnutzer hv-cloud)" sut "havora apply >/tmp/apply-vor.txt 2>&1; id hv-cloud"
+	check "Image havora-cloud/opencloud aus der Eingabe geladen" load_image
+fi
 check "havora apply" sut "havora apply"
 check "Idempotenz: apply -n leer" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
 check "OpenCloud, Collabora und Virenscan healthy (havora status --json)" healthy cloud "opencloud collabora antivirus"
@@ -163,8 +172,7 @@ check "Zertifikat *.$domain von der ACME-CA" pc zertifikat
 # liest die WOPI-Discovery von Collabora erst danach
 check "Wurzel der Test-CA im Host, OpenCloud und Collabora neu gestartet" sut "cp /root/e2e-acme-root.pem /usr/local/share/ca-certificates/e2e-acme.crt && update-ca-certificates >/dev/null && systemctl --user -M hv-cloud@ restart havora-cloud-collabora.service havora-cloud-opencloud.service"
 if [ -f "$input/opencloud-image.tar" ] && [ "$upgrade" = 0 ]; then
-	check "Image havora-cloud/opencloud aus der Eingabe geladen" load_image
-	check "OpenCloud mit dem geladenen Image neu gestartet, Erweiterungen da" sut "systemctl --user -M hv-cloud@ restart havora-cloud-opencloud.service && curl -fsk --resolve cloud.$domain:443:127.0.0.1 https://cloud.$domain/config.json | grep -q draw-io"
+	check "Erweiterungen aus dem geladenen Image da" sut "curl -fsk --resolve cloud.$domain:443:127.0.0.1 https://cloud.$domain/config.json | grep -q draw-io"
 fi
 # BindsTo: Der Virenscan endet mit OpenCloud und kommt mit ihm wieder (Wants)
 check "Virenscan nach dem Neustart von OpenCloud wieder aktiv" sut "timeout 300 sh -c 'until systemctl --user -M hv-cloud@ is-active -q havora-cloud-antivirus.service; do sleep 3; done'"
@@ -198,7 +206,7 @@ if [ "$upgrade" = 1 ]; then
 echo "== Umstieg: havora-cloud alt → neu"
 old=$(sut "dpkg-query -W -f '\${Version}' havora-cloud")
 check "docx in Collabora bearbeiten (alte Fassung)" ext office e2e-bert
-sut "runuser -u hv-cloud -- env XDG_RUNTIME_DIR=/run/user/\$(id -u hv-cloud) podman exec havora-cloud-opencloud opencloud version --skip-services" | sed 's/^/       vorher: /'
+sut "u=\$(id -u hv-cloud); runuser -u hv-cloud -- env XDG_RUNTIME_DIR=/run/user/\$u DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/\$u/bus podman exec havora-cloud-opencloud opencloud version --skip-services 2>/dev/null" | sed 's/^/       vorher: /'
 check "Paket havora-cloud aktualisieren" sut "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y /root/e2e/havora-cloud_*.deb"
 sut "dpkg-query -W havora-cloud" | sed 's/^/       Stand: /'
 check "havora apply -n: Quadlet und Hook Suchindex geplant" sut "havora apply -n >/tmp/plan-up.txt; grep -q 'havora-cloud-opencloud.container' /tmp/plan-up.txt && grep -q 'Hook cloud: bin/reindex' /tmp/plan-up.txt"
@@ -213,7 +221,9 @@ check "OpenCloud 9.1 läuft" oc_version 9.1
 check "Marke des Suchindex, alter Index bleibt" sut "test -s /srv/hv/cloud/state/search/.havora-reindex-9.1 && test -d /srv/hv/cloud/state/search/bleve && ls -d /srv/hv/cloud/state/search/bleve-v*"
 check "Idempotenz: apply -n leer (nach Umstieg)" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
 sut "journalctl -q _SYSTEMD_USER_UNIT=havora-cloud-reindex.service -n 5 -o cat" | sed 's/^/       Neuaufbau: /'
+check "Samba und Authelia bereit (nach Umstieg)" identity_ready
 data_checks "nach dem Umstieg"
+check "Samba und Authelia bereit (vor Office)" identity_ready
 check "docx in Collabora bearbeiten (neu)" ext office e2e-bert
 check "Status ohne WARN/CRIT (nach Umstieg)" status_green
 check "Speicher nach dem Umstieg" memory "nach Umstieg"
