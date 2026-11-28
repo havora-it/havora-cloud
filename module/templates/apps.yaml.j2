@@ -10,7 +10,7 @@
 # Einstellungen der Web-Erweiterungen aus dem Image havora-cloud/opencloud.
 # Aktiv: {{ ext | join(', ') if ext else 'keine' }} (cloud.extensions). Welche
 # geladen werden, legt das Quadlet fest (Verweise unter /tmp/web-apps):
-# „disabled“ hier wirkt in OpenCloud 7.2 nicht (services/web/pkg/apps).
+# „disabled“ hier wirkt in OpenCloud 7.2 und 9.1 nicht (services/web/pkg/apps).
 {%- if 'drawio' in ext %}
 # draw.io aus demselben Image unter eigener Adresse, nicht embed.diagrams.net
 draw-io:

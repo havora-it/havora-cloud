@@ -342,6 +342,11 @@ def step_virus(user="e2e-bert", mode="on"):
         fail(f"EICAR liegt in einem Space: {in_space(name)}")
     held = in_uploads(name)
     if mode == "delete":
+        # OpenCloud 9.1 räumt die Upload-Sitzung kurz nach dem 404 auf
+        deadline = time.time() + 30
+        while (held or list(Path("/srv/hv/cloud").rglob(name))) and time.time() < deadline:
+            time.sleep(1)
+            held = in_uploads(name)
         if held or [str(p) for p in Path("/srv/hv/cloud").rglob(name)]:
             fail(f"EICAR {name} nicht gelöscht (Upload-Sitzung bzw. Datei noch da)")
         print(f"OK EICAR {name}: direkt nach dem PUT HTTP {first} (425 = in Bearbeitung), nach {took:.1f} s "
@@ -869,11 +874,93 @@ def step_office_thumbnails(user="e2e-bert"):
           f"Anfragen an {host('office')}: 0, Zeilen im Journal von Collabora: {len(collabora)}")
 
 
+# --- Freigaben und Suche (auch für den Umstieg 7.2 → 9.1) ----------------------
+
+SHARE_FILE = "e2e-freigabe.txt"
+
+
+def ocs_shares(b, query=""):
+    data = b.json("GET", f"https://{host('cloud')}/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json{query}",
+                  headers={"OCS-APIRequest": "true"})
+    return data["ocs"]["data"]
+
+
+def public_get(token, password, name):
+    auth = base64.b64encode(f"public:{password}".encode()).decode()
+    return Browser().request("GET", f"https://{host('cloud')}/remote.php/dav/public-files/{token}/"
+                             f"{urllib.parse.quote(name)}", headers={"Authorization": f"Basic {auth}"})
+
+
+def step_share(action, user="e2e-bert", other="e2e-anna"):
+    """create: Datei hochladen, an <other> freigeben (Lesen) und öffentlicher Link mit Passwort; check: Datei,
+    beide Freigaben und der Link (mit Passwort, ohne abgewiesen) sind da. Werte in /root/cloud-e2e.json."""
+    b, _ = login(user)
+    if action == "create":
+        content = ("Freigabe aus Havora " + secrets.token_hex(8)).encode()
+        status, _, data = webdav(b, "PUT", SHARE_FILE, content)
+        if status not in (201, 204) or wait_ready(b, SHARE_FILE)[0] != 200:
+            fail(f"PUT {SHARE_FILE}: HTTP {status} {data[:200]!r}")
+        form = urllib.parse.urlencode({"path": f"/{SHARE_FILE}", "shareType": 0, "shareWith": other,
+                                       "permissions": 1})
+        share = b.json("POST", f"https://{host('cloud')}/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json",
+                       form, headers={"OCS-APIRequest": "true",
+                                      "Content-Type": "application/x-www-form-urlencoded"})["ocs"]["data"]
+        password = "E2e-" + secrets.token_urlsafe(12) + "-9x"
+        form = urllib.parse.urlencode({"path": f"/{SHARE_FILE}", "shareType": 3, "permissions": 1,
+                                       "password": password})
+        link = b.json("POST", f"https://{host('cloud')}/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json",
+                      form, headers={"OCS-APIRequest": "true",
+                                     "Content-Type": "application/x-www-form-urlencoded"})["ocs"]["data"]
+        save(share_content=content.decode(), share_id=share["id"], link_token=link["token"], link_password=password)
+        print(f"OK {user}: {SHARE_FILE} an {other} freigegeben (Lesen), öffentlicher Link mit Passwort")
+    data = state()
+    status, body = wait_ready(b, SHARE_FILE)
+    if status != 200 or body.decode() != data["share_content"]:
+        fail(f"{SHARE_FILE} bei {user}: HTTP {status}, Inhalt {'gleich' if body.decode() == data['share_content'] else 'anders'}")
+    mine = ocs_shares(b)
+    kinds = sorted((int(s["share_type"]), s.get("share_with") or "") for s in mine
+                   if s.get("path", "").rstrip("/").endswith(SHARE_FILE))
+    if (0, other) not in kinds or not any(k == 3 for k, _ in kinds):
+        fail(f"Freigaben von {user} für {SHARE_FILE}: {kinds}")
+    o, _ = login(other)
+    received = [s for s in ocs_shares(o, "&shared_with_me=true")
+                if s.get("file_target", s.get("path", "")).rstrip("/").endswith(SHARE_FILE)]
+    if not received:
+        fail(f"{other} sieht die Freigabe von {SHARE_FILE} nicht")
+    status, _, body = public_get(data["link_token"], data["link_password"], SHARE_FILE)
+    if status != 200 or body.decode() != data["share_content"]:
+        fail(f"öffentlicher Link mit Passwort: HTTP {status}")
+    status, _, _ = public_get(data["link_token"], "falsch-" + secrets.token_hex(4), SHARE_FILE)
+    if status == 200:
+        fail("öffentlicher Link mit falschem Passwort abrufbar")
+    print(f"OK {SHARE_FILE}: Inhalt gleich, Freigabe an {other} (bei {other} sichtbar), öffentlicher Link mit "
+          f"Passwort abrufbar, mit falschem abgewiesen (HTTP {status})")
+
+
+def step_search(user="e2e-bert", name=SHARE_FILE, seconds="300"):
+    """Suche wie die Web-Oberfläche (REPORT search-files über /dav/spaces): findet <name> innerhalb von <seconds>."""
+    b, _ = login(user)
+    body = ('<?xml version="1.0"?><oc:search-files xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">'
+            '<d:prop><d:displayname/></d:prop><oc:search>'
+            f'<oc:pattern>name:"{name}"</oc:pattern><oc:limit>50</oc:limit></oc:search></oc:search-files>')
+    deadline = time.time() + int(seconds)
+    t = time.time()
+    while True:
+        status, _, data = b.request("REPORT", f"https://{host('cloud')}/remote.php/dav/spaces/", body,
+                                    {"Content-Type": "application/xml", "Depth": "infinity"})
+        if status == 207 and name.encode() in data:
+            break
+        if time.time() > deadline:
+            fail(f"Suche nach {name}: nach {seconds} s nicht gefunden (HTTP {status} {data[:200]!r})")
+        time.sleep(5)
+    print(f"OK Suche findet {name} ({time.time() - t:.0f} s)")
+
+
 def main():
     steps = {"login": step_login, "rights": step_rights, "files": step_files, "office": step_office,
              "office-blocked": step_office_blocked, "webfinger": step_webfinger, "virus": step_virus,
              "quarantine": step_quarantine, "extensions": step_extensions,
-             "office-thumbnails": step_office_thumbnails}
+             "office-thumbnails": step_office_thumbnails, "share": step_share, "search": step_search}
     steps[sys.argv[1]](*sys.argv[2:])
 
 
