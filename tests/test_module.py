@@ -273,7 +273,9 @@ def test_smtp_direct_and_via_stalwart():
     # ohne Relay: keine Mails, Hinweis
     config = copy.deepcopy(CONFIG)
     del config["smtp"]
-    assert not any(k.startswith("NOTIFICATIONS_SMTP") for k in environment(config=config))
+    off = environment(config=config)
+    assert [k for k in off if k.startswith("NOTIFICATIONS_SMTP")] == ["NOTIFICATIONS_SMTP_SENDER"]
+    assert off["NOTIFICATIONS_SMTP_SENDER"] == "Dateiablage <noreply@muster.de>"
     (missing,) = [n for n in META["notices"] if n["path"] == "smtp"]
     assert condition(missing["when"], config) and not condition(missing["when"], CONFIG)
     with pytest.raises(jinja2.UndefinedError):

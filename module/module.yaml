@@ -127,7 +127,7 @@ notices:
   - when: "smtp() is none"
     path: smtp
     message: >-
-      kein SMTP-Relay angegeben: Die Dateiablage verschickt keine
+      Mail aus (weder havora-mail noch Smarthost): Die Dateiablage verschickt keine
       Benachrichtigungen (Freigaben, Spaces). Relay im gemeinsamen Abschnitt
       smtp eintragen (oder havora-mail aktivieren)
   # Typ B (ADR 0024): Collabora CODE nur nach bewusster Wahl. Die WARN kommt
