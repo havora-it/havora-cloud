@@ -276,8 +276,10 @@ def test_smtp_direct_and_via_stalwart():
     off = environment(config=config)
     assert [k for k in off if k.startswith("NOTIFICATIONS_SMTP")] == ["NOTIFICATIONS_SMTP_SENDER"]
     assert off["NOTIFICATIONS_SMTP_SENDER"] == "Dateiablage <noreply@muster.de>"
-    (missing,) = [n for n in META["notices"] if n["path"] == "smtp"]
+    missing, declined = [n for n in META["notices"] if n["path"] == "smtp"]
     assert condition(missing["when"], config) and not condition(missing["when"], CONFIG)
+    assert "havora smtp off" in missing["message"] and declined["level"] == "info"
+    assert condition(declined["when"], dict(config, smtp=False)) and not condition(missing["when"], dict(config, smtp=False))
     with pytest.raises(jinja2.UndefinedError):
         environment(config=dict(CONFIG, smtp=dict(SMTP, username="a\nPROXY_ENABLE_BASIC_AUTH=true")))
 
