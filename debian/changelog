@@ -1,3 +1,21 @@
+havora-cloud (0.15.0) unstable; urgency=medium
+
+  * Belegt-Prüfungen vor einem Neustart (ADR 0058 Schritt 2,
+    freehold-core#223): Collabora mit documents (bin/busy-documents: offene
+    Dokumente, kit_assigned_count aus /cool/getMetrics von coolwsd),
+    OpenCloud mit web-activity (Anfragen an cloud.<domain> in den letzten
+    10 min im Caddy-Log, allgemeine Prüfung von havora-core). Ausgabe ohne
+    Namen von Dokumenten oder Personen.
+  * Collabora: Admin-Schnittstelle an (sonst antwortet /cool/getMetrics
+    nicht), Anmeldung havora-busy mit dem neuen Secret
+    cloud_collabora_metrics, nur über 127.0.0.1:9980; havora-proxy sperrt
+    Admin-Konsole und Metriken weiterhin nach außen. Kein Protokolleintrag
+    je Abfrage der Metriken. collabora.env ändert sich, Collabora startet
+    deshalb einmal neu.
+  * Ausgewertet ab havora-core 0.186.0; ältere Versionen übergehen busy.
+
+ -- Thorsten Spille <thorsten@spille-it.de>  Thu, 24 Dec 2026 01:00:00 +0100
+
 havora-cloud (0.14.0) unstable; urgency=medium
 
   * Stufen (ADR 0058): OpenCloud und Collabora session, Virenprüfung

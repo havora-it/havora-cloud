@@ -178,7 +178,8 @@ def test_module_contract():
                         "cloud/cache": {"com.sun:auto-snapshot": "false", "bashclub:zsync": "false"}}
     assert META["healthchecks"] == ["havora-cloud-opencloud", "havora-cloud-collabora", "havora-cloud-antivirus"]
     assert META["groups"] == [{"name": "hv-av-scan", "when": AV_WHEN}]
-    assert "secrets" not in META
+    # Einziges Secret: Anmeldung von bin/busy-documents an den Metriken von Collabora
+    assert [s["name"] for s in META["secrets"]] == ["cloud_collabora_metrics"]
     assert {e["template"] for e in META["files"]} == {p.name for p in (MODULE / "templates").iterdir()}
     assert [q["file"] for q in META["quadlets"]] == QUADLETS
     assert {p.name for p in (MODULE / "quadlet").iterdir()} == set(QUADLETS)
@@ -327,13 +328,17 @@ def test_collabora_environment():
     c = environment("collabora.env.j2")
     assert c["aliasgroup1"] == "https://cloud.muster.de:443" and c["server_name"] == "office.muster.de"
     params = c["extra_params"].split(" ")
-    for p in ("--o:ssl.enable=false", "--o:ssl.termination=true", "--o:admin_console.enable=false",
+    for p in ("--o:ssl.enable=false", "--o:ssl.termination=true", "--o:admin_console.enable=true",
+              "--o:admin_console.logging.metrics_fetch=false",
               "--o:fetch_update_check=0", "--o:welcome.enable=false", "--o:net.frame_ancestors=cloud.muster.de"):
         assert p in params, p
     assert [p for p in params if p.startswith("--o:net.lok_allow")] == [
         f"--o:net.lok_allow.host[{i}]=cloud.muster.de" for i in range(6)]
     post = [p.split("=", 1)[1] for p in params if p.startswith("--o:net.post_allow")]
     assert set(post) == {"127.0.0.1/32", "::1/128"} and len(post) == 5
+    # Metriken für die Belegt-Prüfung (ADR 0058): eigener Zugang, nicht ohne Anmeldung
+    assert c["username"] == "havora-busy" and c["password"] == "geheim-cloud_collabora_metrics"
+    assert not any("enable_metrics_unauthenticated" in p for p in params)
 
 
 def public(config=None):

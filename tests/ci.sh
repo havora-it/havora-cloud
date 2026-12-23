@@ -38,4 +38,5 @@ for f in module.yaml schema.json bin/status quadlet/havora-cloud-opencloud.conta
 	test -f "/usr/share/havora/modules/cloud/$f"
 done
 test -x /usr/share/havora/modules/cloud/bin/status
+test -x /usr/share/havora/modules/cloud/bin/busy-documents
 echo "Installationstest OK"

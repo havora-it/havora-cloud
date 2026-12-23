@@ -175,12 +175,37 @@ status_checks:
 # Stufe für Neustarts (ADR 0058, havora-core >= 0.185.0): wann außerhalb des
 # Wartungsfensters neu gestartet werden darf.
 # OpenCloud und Collabora: Nutzer merken es nur, wenn sie gerade arbeiten
-# (session, Belegt-Prüfung folgt mit ADR 0058 Schritt 2). Virenprüfung der
-# Uploads: window, bis gemessen ist, was ein Neustart dort stört
+# (session). Virenprüfung der Uploads: window, bis gemessen ist, was ein
+# Neustart dort stört
 restart:
   default: session
   units:
     havora-cloud-antivirus: {class: window}
+    havora-cloud-collabora: {class: session, busy: [documents]}
+    havora-cloud-opencloud: {class: session, busy: [web-activity]}
+# Belegt-Prüfungen vor einem Neustart (ADR 0058 Schritt 2, havora-core >=
+# 0.186.0). documents: offene Dokumente in Collabora (kit_assigned_count aus
+# /cool/getMetrics, Anmeldung mit cloud_collabora_metrics; bin/busy-documents).
+# web-activity: Anfragen an die Dateiablage in den letzten 10 min im
+# Caddy-Log (Uploads, Sync-Client, Web), allgemeine Prüfung von havora-core
+busy:
+  - id: documents
+    kind: work
+    command: [bin/busy-documents]
+    timeout: 10s
+  - id: web-activity
+    kind: work
+    builtin: caddy-activity
+    hostnames: [cloud]
+    minutes: 10
+# Zugang zu den Metriken von Collabora (admin_console.username havora-busy,
+# nur über 127.0.0.1:9980; havora-proxy sperrt Admin-Konsole und
+# /cool/getMetrics nach außen). Neuer Wert: Collabora startet neu
+secrets:
+  - name: cloud_collabora_metrics
+    type: password
+    rotate: restart
+    rotate_note: Anmeldung von bin/busy-documents an den Metriken von Collabora
 # Umstieg von OpenCloud 7.2 auf 9.1 (havora-cloud 0.13.0): Suchindex neu
 # aufbauen (bin/reindex), solange der alte Index von 7.2 (search/bleve) da
 # ist und die Marke fehlt. Neuinstallationen haben keinen alten Index; nicht
