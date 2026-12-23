@@ -1,3 +1,11 @@
+havora-cloud (0.14.0) unstable; urgency=medium
+
+  * Stufen (ADR 0058): OpenCloud und Collabora session, Virenprüfung
+    window.
+  * Braucht havora-core >= 0.185.0 (restart im Modulvertrag).
+
+ -- Thorsten Spille <thorsten@spille-it.de>  Wed, 23 Dec 2026 14:00:00 +0100
+
 havora-cloud (0.13.5) unstable; urgency=medium
 
   * havora-cloud-sync.service: Wiederholung nach einem gescheiterten Lauf
