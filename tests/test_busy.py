@@ -147,11 +147,14 @@ def test_main_failures(bd, monkeypatch, capsys, home, tmp_path):
     assert code == 2
     code, result, _ = run_main(bd, monkeypatch, capsys, home, active=bd.CheckError("Dienste-Manager"))
     assert code == 2
-    old = tmp_path / "alt"
-    old.mkdir()
-    (old / "collabora.env").write_text("server_name=office.muster.de\n")
-    code, result, calls = run_main(bd, monkeypatch, capsys, old)
-    assert code == 2 and "havora apply" in result["reason"] and calls == []
+
+
+def test_main_before_first_apply(bd, monkeypatch, capsys, tmp_path):
+    """collabora.env ohne Zugangsdaten (vor dem apply, das die Metriken einschaltet): frei, sonst hielte
+    gerade dieses apply bis zur Frist auf."""
+    (tmp_path / "collabora.env").write_text("server_name=office.muster.de\n")
+    code, result, calls = run_main(bd, monkeypatch, capsys, tmp_path)
+    assert code == 0 and result["busy"] is False and "apply" in result["reason"] and calls == []
 
 
 def test_unit_active(bd, monkeypatch):

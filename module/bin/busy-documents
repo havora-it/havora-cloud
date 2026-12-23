@@ -117,7 +117,11 @@ def check(home, user):
     except OSError as e:
         raise CheckError(f"collabora.env nicht lesbar: {e}") from e
     if not env.get("username") or not env.get("password"):
-        raise CheckError("keine Zugangsdaten für die Metriken in collabora.env (havora apply nötig)")
+        # Stand vor dem ersten apply mit 0.15.0 (Metriken noch aus): nicht
+        # feststellbar. Als frei melden, sonst hielte genau dieses apply, das
+        # die Metriken erst einschaltet, bis zur Frist (48 h) auf
+        return 0, {"busy": False, "reason": "nicht feststellbar bis zum nächsten apply (Metriken aus)",
+                   "count": 0}
     return evaluate(parse_metrics(fetch_metrics(env["username"], env["password"])))
 
 
