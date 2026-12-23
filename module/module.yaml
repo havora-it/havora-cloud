@@ -172,6 +172,15 @@ notices:
 status_checks:
   # Dateiablage, Office, WOPI und Virenscan (bin/status)
   - run: bin/status
+# Stufe für Neustarts (ADR 0058, havora-core >= 0.185.0): wann außerhalb des
+# Wartungsfensters neu gestartet werden darf.
+# OpenCloud und Collabora: Nutzer merken es nur, wenn sie gerade arbeiten
+# (session, Belegt-Prüfung folgt mit ADR 0058 Schritt 2). Virenprüfung der
+# Uploads: window, bis gemessen ist, was ein Neustart dort stört
+restart:
+  default: session
+  units:
+    havora-cloud-antivirus: {class: window}
 # Umstieg von OpenCloud 7.2 auf 9.1 (havora-cloud 0.13.0): Suchindex neu
 # aufbauen (bin/reindex), solange der alte Index von 7.2 (search/bleve) da
 # ist und die Marke fehlt. Neuinstallationen haben keinen alten Index; nicht

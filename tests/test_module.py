@@ -21,6 +21,13 @@ import jsonschema
 import pytest
 import yaml
 
+
+def core_at_least(control, minimum):
+    """Mindestversion von havora-core in debian/control mindestens minimum (robust gegen Anhebungen)."""
+    found = re.search(r"havora-core \(>= ([0-9.]+)\)", control)
+    return bool(found) and tuple(map(int, found.group(1).split("."))) >= tuple(map(int, minimum.split(".")))
+
+
 ROOT = Path(__file__).resolve().parent.parent
 MODULE = ROOT / "module"
 META = yaml.safe_load((MODULE / "module.yaml").read_text())
@@ -181,7 +188,8 @@ def test_module_contract():
 def test_module_yaml_against_core_schema_shape():
     allowed = {"name", "package", "tier", "user", "groups", "subids", "datasets", "requires", "publish", "hostnames",
                "exposure", "oidc_clients", "databases", "smtp", "secrets", "healthchecks", "notices", "checks", "status_checks",
-               "files", "quadlets", "enable", "portal", "hooks"}
+               "files", "quadlets", "enable", "portal", "hooks",
+               "restart", "reload", "busy", "who"}
     assert set(META) <= allowed
     for notice in META["notices"]:
         assert set(notice) <= {"when", "path", "message", "level"} and re.fullmatch(r"[a-z0-9_/-]+", notice["path"])
@@ -531,7 +539,7 @@ def test_package_install_paths():
     assert install == ["module/*", "usr/share/havora/modules/cloud", "sbin/havora-cloud", "usr/sbin"]
     assert (ROOT / "debian" / "havora-cloud.manpages").read_text().split() == ["man/havora-cloud.8"]
     control = (ROOT / "debian" / "control").read_text()
-    assert "havora-core (>= 0.138.0)" in control and "openssl" in control
+    assert core_at_least(control, "0.138.0") and "openssl" in control
 
 
 # --- Virenscan (havora-antivirus) ------------------------------------------
