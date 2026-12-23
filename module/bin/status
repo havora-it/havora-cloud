@@ -159,13 +159,24 @@ def sync_state():
         state = json.loads(path.read_text())
     except FileNotFoundError:
         return 0, "noch kein Lauf (havora-cloud-sync.timer)"
-    if not state.get("ok"):
-        return 1, (f"letzter Lauf gescheitert: {' '.join(str(state.get('error', '?')).split())}; App-Tokens "
-                   "gesperrter AD-Konten bleiben gültig (journalctl -u havora-cloud-sync)")
-    when = datetime.datetime.fromisoformat(state["time"])
     forced = os.environ.get("HAVORA_CLOUD_NOW")
     current = (datetime.datetime.fromtimestamp(float(forced), datetime.timezone.utc) if forced
                else datetime.datetime.now(datetime.timezone.utc))
+    if not state.get("ok"):
+        text = (f"letzter Lauf gescheitert: {' '.join(str(state.get('error', '?')).split())}; App-Tokens "
+                "gesperrter AD-Konten bleiben gültig (journalctl -u havora-cloud-sync)")
+        # Einzelner Fehlschlag (Ersteinrichtung, Neustart von OpenCloud bzw.
+        # Samba): WARN; die Unit wiederholt mit wachsendem Abstand. Scheitert
+        # der Abgleich seit über einer Stunde: CRIT
+        since = state.get("error_since") or state["time"]
+        minutes = int((current - datetime.datetime.fromisoformat(since)).total_seconds() // 60)
+        if minutes < 60:
+            return 1, text
+        last_ok = state.get("last_ok")
+        ok = (f"letzter Erfolg vor {int((current - datetime.datetime.fromisoformat(last_ok)).total_seconds() // 60)} "
+              "min" if last_ok else "noch nie erfolgreich")
+        return 2, f"seit {minutes} min kein erfolgreicher Lauf ({ok}); {text}"
+    when = datetime.datetime.fromisoformat(state["time"])
     age = int((current - when).total_seconds() // 60)
     if age > 60:
         return 1, f"letzter erfolgreicher Lauf vor {age} min (systemctl status havora-cloud-sync.timer)"
