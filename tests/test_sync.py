@@ -184,5 +184,44 @@ def test_status_line(tmp_path, monkeypatch):
     code, text = mod.sync_state()
     assert code == 1 and "vor 120 min" in text
     path.write_text(json.dumps({"time": NOW.isoformat(), "ok": False, "error": "AD nicht lesbar"}))
+    monkeypatch.setenv("HAVORA_CLOUD_NOW", str((NOW + datetime.timedelta(minutes=10)).timestamp()))
     code, text = mod.sync_state()
     assert code == 1 and "AD nicht lesbar" in text
+    # Scheitert seit einer Stunde (Zustand ab 0.x mit error_since): CRIT
+    path.write_text(json.dumps({"time": (NOW + datetime.timedelta(hours=1)).isoformat(), "ok": False,
+                                "error": "OpenCloud nicht erreichbar", "error_since": NOW.isoformat(),
+                                "last_ok": None}))
+    monkeypatch.setenv("HAVORA_CLOUD_NOW", str((NOW + datetime.timedelta(minutes=59)).timestamp()))
+    assert mod.sync_state()[0] == 1
+    monkeypatch.setenv("HAVORA_CLOUD_NOW", str((NOW + datetime.timedelta(minutes=61)).timestamp()))
+    code, text = mod.sync_state()
+    assert code == 2 and "seit 61 min kein erfolgreicher Lauf" in text and "noch nie" in text
+    path.write_text(json.dumps({"time": NOW.isoformat(), "ok": False, "error": "x", "error_since": NOW.isoformat(),
+                                "last_ok": (NOW - datetime.timedelta(hours=3)).isoformat()}))
+    code, text = mod.sync_state()
+    assert code == 2 and "letzter Erfolg vor 241 min" in text
+
+
+def test_failure_keeps_error_since_and_last_ok(setup):
+    """Mehrere Fehlschläge hintereinander: error_since bleibt beim ersten, last_ok beim letzten Erfolg.
+
+    Abstände in Minuten wie im Takt der Wiederholung."""
+    fake, tmp = setup
+    assert run(setup).returncode == 0
+    ok_time = state(tmp, "state.json")["time"]
+    assert state(tmp, "state.json")["last_ok"] == ok_time
+    good = (tmp / "samba").read_text()
+    (tmp / "samba").write_text("#!/bin/sh\necho kein DC >&2\nexit 1\n")
+    assert run(setup, now=NOW + datetime.timedelta(minutes=1)).returncode == 1
+    first = state(tmp, "state.json")
+    assert first["ok"] is False and first["last_ok"] == ok_time
+    assert first["error_since"] == (NOW + datetime.timedelta(minutes=1)).isoformat()
+    assert run(setup, now=NOW + datetime.timedelta(minutes=2)).returncode == 1
+    second = state(tmp, "state.json")
+    assert second["error_since"] == first["error_since"] and second["last_ok"] == ok_time
+    (tmp / "samba").write_text(good)
+    # Anna wieder frei: ihre Tokens sind seit dem ersten Lauf weg (die Attrappe antwortet sonst 401)
+    assert run(setup, anna=512, now=NOW + datetime.timedelta(minutes=3)).returncode == 0
+    back = state(tmp, "state.json")
+    assert back["ok"] and "error_since" not in back
+    assert back["last_ok"] == (NOW + datetime.timedelta(minutes=3)).isoformat()

@@ -317,13 +317,19 @@ def main(argv):
         return 2
     stamp = now().isoformat(timespec="seconds")
     migrate()
+    # Für havora status: seit wann der Abgleich scheitert und wann er zuletzt
+    # gelang (WARN, nach einer Stunde ohne Erfolg CRIT)
+    old = read_json(STATE_DIR / "state.json") or {}
     try:
         report = sync()
     except (SyncError, OSError, KeyError, ValueError) as e:
-        write_json(STATE_DIR / "state.json", {"time": stamp, "ok": False, "error": str(e)})
+        last_ok = old.get("last_ok") or (old.get("time") if old.get("ok") else None)
+        since = (old.get("error_since") or old.get("time")) if old.get("ok") is False else stamp
+        write_json(STATE_DIR / "state.json", {"time": stamp, "ok": False, "error": str(e),
+                                              "error_since": since, "last_ok": last_ok})
         print(f"havora-cloud sync: {e}", file=sys.stderr)
         return 1
-    write_json(STATE_DIR / "state.json", {"time": stamp, "ok": True, **report})
+    write_json(STATE_DIR / "state.json", {"time": stamp, "ok": True, "last_ok": stamp, **report})
     revoked = ", ".join(f"{n} ({c})" for n, c in report["revoked"].items()) or "keine"
     print(f"Dateiablage: gesperrte AD-Konten geprüft: {len(report['watching'])}; App-Tokens gelöscht: {revoked}")
     return 0
