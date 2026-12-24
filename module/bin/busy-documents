@@ -1,0 +1,140 @@
+#!/usr/bin/python3 -I
+"""Belegt-Prüfung „documents“ (ADR 0058 Schritt 2): offene Dokumente in
+Collabora Online (havora-cloud-collabora).
+
+havora-core ruft das Skript als root auf, vor einem Neustart des
+Containers (module.yaml: busy, restart.units). Es fragt die Metriken von
+coolwsd ab (GET http://127.0.0.1:9980/cool/getMetrics, Basic-Auth mit
+admin_console.username/password aus $HAVORA_HOME/collabora.env, Secret
+cloud_collabora_metrics). Gezählt wird kit_assigned_count: Prozesse (Kits),
+die ein Dokument geladen haben, also je offenes Dokument einer, auch
+während es nach dem Schließen noch gespeichert wird. Namen von Dokumenten
+oder Personen gibt die Schnittstelle dabei nicht aus.
+
+Ausgabe: eine Zeile JSON {"busy": …, "reason": …, "count": …}.
+Exit 0 = frei (auch: Collabora läuft nicht), 1 = belegt, 2 = Prüfung
+gescheitert (zählt bei havora-core als belegt).
+
+Umgebung: HAVORA_HOME (Standard /srv/hv/cloud), HAVORA_USER (hv-cloud).
+"""
+import base64
+import http.client
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+UNIT = "havora-cloud-collabora.service"
+PORT = 9980
+TIMEOUT = 5
+METRIC = "kit_assigned_count"
+
+
+class CheckError(Exception):
+    """Prüfung nicht verlässlich möglich (Exit 2)."""
+
+
+def parse_env(text):
+    """Env-Datei (podman --env-file) als dict, ohne Kommentare."""
+    values = {}
+    for line in text.splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key.strip() and not key.lstrip().startswith("#"):
+            values[key.strip()] = value.strip()
+    return values
+
+
+def parse_metrics(text):
+    """Ausgabe von /cool/getMetrics (Zeilen „name wert“) als dict name -> int."""
+    values = {}
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) != 2 or line.startswith("#"):
+            continue
+        try:
+            values[parts[0]] = int(parts[1])
+        except ValueError:
+            continue
+    return values
+
+
+def evaluate(metrics):
+    """(Exit-Code, Ergebnis) aus den Metriken."""
+    if METRIC not in metrics:
+        raise CheckError(f"Metriken von Collabora ohne {METRIC}")
+    count = metrics[METRIC]
+    if count < 0:
+        raise CheckError(f"{METRIC} unplausibel")
+    if count == 0:
+        return 0, {"busy": False, "reason": "keine offenen Dokumente", "count": 0}
+    reason = "1 offenes Dokument" if count == 1 else f"{count} offene Dokumente"
+    return 1, {"busy": True, "reason": reason, "count": count}
+
+
+def unit_active(user):
+    """Läuft der Container (Unit des Dienstnutzers aktiv)?"""
+    try:
+        result = subprocess.run(["systemctl", "--user", "-M", f"{user}@", "is-active", UNIT],
+                                capture_output=True, text=True, timeout=TIMEOUT, cwd="/")
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise CheckError(f"Zustand von {UNIT} unbekannt: {e}") from e
+    state = result.stdout.strip()
+    # is-active: active, inactive, failed, activating …; leer oder
+    # unbekannt, wenn der Dienste-Manager des Nutzers nicht antwortet
+    if state == "active":
+        return True
+    if state in ("inactive", "failed", "activating", "deactivating", "reloading", "unknown"):
+        return False
+    raise CheckError(f"Zustand von {UNIT} unbekannt: {(result.stderr or state).strip()[:200]}")
+
+
+def fetch_metrics(username, password):
+    auth = base64.b64encode(f"{username}:{password}".encode()).decode()
+    conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=TIMEOUT)
+    try:
+        conn.request("GET", "/cool/getMetrics", headers={"Authorization": f"Basic {auth}",
+                                                         "User-Agent": "havora-busy"})
+        response = conn.getresponse()
+        body = response.read(1 << 20)
+    except (OSError, http.client.HTTPException) as e:
+        raise CheckError(f"Metriken von Collabora nicht erreichbar: {e}") from e
+    finally:
+        conn.close()
+    if response.status != 200:
+        raise CheckError(f"Metriken von Collabora: HTTP {response.status}")
+    return body.decode("utf-8", "replace")
+
+
+def check(home, user):
+    env_file = home / "collabora.env"
+    if not env_file.exists():
+        return 0, {"busy": False, "reason": "läuft nicht (Collabora nicht eingerichtet)", "count": 0}
+    if not unit_active(user):
+        return 0, {"busy": False, "reason": "läuft nicht", "count": 0}
+    try:
+        env = parse_env(env_file.read_text())
+    except OSError as e:
+        raise CheckError(f"collabora.env nicht lesbar: {e}") from e
+    if not env.get("username") or not env.get("password"):
+        # Stand vor dem ersten apply mit 0.15.0 (Metriken noch aus): nicht
+        # feststellbar. Als frei melden, sonst hielte genau dieses apply, das
+        # die Metriken erst einschaltet, bis zur Frist (48 h) auf
+        return 0, {"busy": False, "reason": "nicht feststellbar bis zum nächsten apply (Metriken aus)",
+                   "count": 0}
+    return evaluate(parse_metrics(fetch_metrics(env["username"], env["password"])))
+
+
+def main():
+    home = Path(os.environ.get("HAVORA_HOME") or "/srv/hv/cloud")
+    user = os.environ.get("HAVORA_USER") or "hv-cloud"
+    try:
+        code, result = check(home, user)
+    except CheckError as e:
+        code, result = 2, {"busy": True, "reason": f"Prüfung gescheitert: {e}"}
+    print(json.dumps(result, ensure_ascii=False))
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
